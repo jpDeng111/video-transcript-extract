@@ -61,6 +61,7 @@ test('reading API, persistence, downloads and automatic pipelines', async t => {
   let modelCalls = 0;
   let asrCalls = 0;
   let asrFailure = false;
+  const noSpeechDurations = new Set();
   let mode = 'success';
   let gate = null;
   let arrived = null;
@@ -79,6 +80,13 @@ test('reading API, persistence, downloads and automatic pipelines', async t => {
         if (asrFailure) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ error: { message: 'mock ASR rejected this chunk' } }));
+        }
+        const audio = payload.input.messages[0].content[0].input_audio.data.split(',')[1];
+        let duration;
+        try { duration = JSON.parse(Buffer.from(audio, 'base64').toString()).duration; } catch {}
+        if (noSpeechDurations.has(duration)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ code: 'InvalidParameter', message: 'ASR_RESPONSE_HAVE_NO_WORDS' }));
         }
         const content = '主持人：完整转写。嘉宾：保留原话。';
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -360,6 +368,71 @@ test('reading API, persistence, downloads and automatic pipelines', async t => {
       assert.equal(modelCalls, calls);
       assert.equal((await state(target)).completedChunks, 1);
     } finally { asrFailure = false; }
+  });
+  await t.test('a silent final chunk completes the video and is skipped when resuming', async () => {
+    const target = seed('https://example.com/silent-tail');
+    fs.writeFileSync(path.join(target.dir, 'audio.mp3'), JSON.stringify({ duration: 250 }));
+    fs.writeFileSync(path.join(target.dir, 'checkpoint.json'), JSON.stringify({ totalChunks: 3,
+      status: 'failed', error: 'ASR_RESPONSE_HAVE_NO_WORDS', lastChunkError: 'ASR_RESPONSE_HAVE_NO_WORDS' }));
+    noSpeechDurations.add(10);
+    try {
+      const calls = asrCalls;
+      const events = (await (await post('/api/transcribe', { url: target.url })).text()).trim().split('\n').map(JSON.parse);
+      assert(!events.some(event => event.type === 'error'), JSON.stringify(events));
+      assert(events.some(event => event.step === 'no_speech'));
+      assert.equal(events.find(event => event.type === 'done').readingStatus, 'ready');
+      assert.equal(asrCalls, calls + 2);
+      const progress = events.filter(event => event.stage === 'transcribe');
+      assert.equal(progress.at(-1).completed, 3);
+      assert.equal(progress.at(-1).percent, 100);
+      assert.equal((await state(target)).nextResumeChunk, null);
+      assert.equal((await state(target)).error, '');
+      assert.equal((await state(target)).lastChunkError, '');
+      const transcript = fs.readFileSync(path.join(target.dir, 'transcript.txt'), 'utf8');
+      assert(!transcript.includes('Chunk 3'));
+      assert(!transcript.includes('NO_WORDS'));
+      const resumed = (await (await post('/api/transcribe', { url: target.url })).text()).trim().split('\n').map(JSON.parse);
+      assert(resumed.some(event => event.type === 'done'));
+      assert.equal(asrCalls, calls + 2, 'no additional paid requests for completed silent chunks');
+      assert.equal(fs.readFileSync(path.join(target.dir, 'transcript.txt'), 'utf8'), transcript);
+    } finally { noSpeechDurations.clear(); }
+  });
+  await t.test('entirely unrecognized audio completes without invented text or a reading request', async () => {
+    const target = seed('https://example.com/entirely-silent');
+    fs.unlinkSync(path.join(target.dir, 'results/chunk-000.txt'));
+    fs.writeFileSync(path.join(target.dir, 'audio.mp3'), JSON.stringify({ duration: 250 }));
+    noSpeechDurations.add(120);
+    noSpeechDurations.add(10);
+    try {
+      const calls = modelCalls;
+      const events = (await (await post('/api/transcribe', { url: target.url })).text()).trim().split('\n').map(JSON.parse);
+      const done = events.find(event => event.type === 'done');
+      assert(done, JSON.stringify(events));
+      assert.equal(done.transcript, '');
+      assert.equal(done.readingStatus, 'missing');
+      assert.equal(modelCalls, calls);
+      assert(!events.some(event => event.type === 'error' || event.readingStatus === 'failed'));
+      assert.equal((await state(target)).completedChunks, 3);
+    } finally { noSpeechDurations.clear(); }
+  });
+  await t.test('silent chunks in playlists persist and resume without new recognition requests', async () => {
+    const targets = batchUrls.map(url => seed(url));
+    for (const target of targets) fs.writeFileSync(path.join(target.dir, 'audio.mp3'), JSON.stringify({ duration: 250 }));
+    noSpeechDurations.add(10);
+    try {
+      const calls = asrCalls;
+      const events = (await (await post('/api/transcribe-batch', { url: 'https://example.com/playlist' })).text()).trim().split('\n').map(JSON.parse);
+      assert.equal(events.filter(event => event.type === 'batch-video-done').length, 2, JSON.stringify(events));
+      assert.equal(events.filter(event => event.step === 'no_speech').length, 2);
+      assert.equal(asrCalls, calls + 4);
+      const resumed = (await (await post('/api/transcribe-batch', { url: 'https://example.com/playlist' })).text()).trim().split('\n').map(JSON.parse);
+      assert.equal(resumed.filter(event => event.type === 'batch-video-done').length, 2);
+      assert.equal(asrCalls, calls + 4);
+      for (const target of targets) assert.equal((await state(target)).completedChunks, 3);
+    } finally {
+      noSpeechDurations.clear();
+      for (const target of targets) fs.rmSync(target.dir, { recursive: true, force: true });
+    }
   });
   await t.test('batch videos each receive a persisted reading version and indexed chunk progress', async () => {
     const targets=batchUrls.map(url=>seed(url));

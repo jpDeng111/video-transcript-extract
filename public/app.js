@@ -1396,6 +1396,18 @@ function renderTaskQueue() {
     const content = document.createElement("div");
     const name = document.createElement("strong");
     name.textContent = task.title;
+    try {
+      const videoUrl = new URL(task.url);
+      if (["https:", "http:"].includes(videoUrl.protocol)) {
+        const link = document.createElement("a");
+        link.href = videoUrl.href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.title = "打开原视频";
+        link.textContent = task.title;
+        name.replaceChildren(link);
+      }
+    } catch {}
     content.append(name);
     const state = document.createElement("p");
     const progress = task.progress;

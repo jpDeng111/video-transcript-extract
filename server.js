@@ -566,7 +566,9 @@ async function handleTranscribe(req, res) {
       sourceUrl: videoUrl,
       asrModel: ASR_MODEL_NAME,
       chunkSeconds: MAX_CHUNK_SECONDS,
-      status: "preparing"
+      status: "preparing",
+      error: "",
+      lastChunkError: ""
     });
 
     const existingTranscript = readTextFile(job.transcriptPath);
@@ -643,10 +645,8 @@ async function handleTranscribe(req, res) {
       assertJobRunning(job);
       sendTranscribeProgress(job, chunks.length, sendEvent);
       const chunkPath = chunks[index];
-      const resultPath = getChunkResultPath(job, index);
-      const existingChunkText = readTextFile(resultPath);
 
-      if (existingChunkText) {
+      if (hasCompletedChunk(job, index)) {
         const transcript = rebuildTranscript(job, chunks.length);
         updateCheckpoint(job, {
           id: job.id,
@@ -703,7 +703,7 @@ async function handleTranscribe(req, res) {
         sendEvent
       });
 
-      writeTextFileAtomic(resultPath, piece.trim() ? `${piece.trim()}\n` : "");
+      saveChunkResult(job, index, piece);
       // Only a finished chunk is a trustworthy sample for the remaining-time estimate.
       job.run?.chunkDurations.push(Date.now() - chunkStartedAt);
       const transcript = rebuildTranscript(job, chunks.length);
@@ -728,8 +728,9 @@ async function handleTranscribe(req, res) {
       });
       sendEvent({
         type: "status",
-        step: "saved",
-        message: `已保存音频段 ${index + 1}/${chunks.length} 到 transcript.txt。`,
+        step: piece.trim() ? "saved" : "no_speech",
+        message: piece.trim() ? `已保存音频段 ${index + 1}/${chunks.length} 到 transcript.txt。`
+          : `音频段 ${index + 1}/${chunks.length} 未识别到语音，已记录并继续。`,
         progress: Math.round((countCompletedChunks(job, chunks.length) / chunks.length) * 100)
       });
       sendTranscribeProgress(job, chunks.length, sendEvent);
@@ -772,6 +773,8 @@ async function handleTranscribe(req, res) {
       lastCompletedChunk: chunks.length - 1,
       currentChunk: null,
       status: "complete",
+      error: "",
+      lastChunkError: "",
       completedAt: new Date().toISOString(),
       transcriptPath: job.transcriptPath
     });
@@ -1028,7 +1031,7 @@ async function handleBatchTranscribe(req, res) {
 
         updateCheckpoint(job, {
           id: job.id, sourceUrl: entry.url, asrModel: ASR_MODEL_NAME,
-          chunkSeconds: MAX_CHUNK_SECONDS, status: "preparing"
+          chunkSeconds: MAX_CHUNK_SECONDS, status: "preparing", error: "", lastChunkError: ""
         });
 
         const existingTranscript = readTextFile(job.transcriptPath);
@@ -1055,10 +1058,8 @@ async function handleBatchTranscribe(req, res) {
           assertJobRunning(job);
           sendTranscribeProgress(job, chunks.length, wrappedSend);
           const chunkPath = chunks[index];
-          const resultPath = getChunkResultPath(job, index);
-          const existingChunkText = readTextFile(resultPath);
 
-          if (existingChunkText) {
+          if (hasCompletedChunk(job, index)) {
             const transcript = rebuildTranscript(job, chunks.length);
             wrappedSend({ type: "partial", jobId: job.id, transcript, transcriptPath: job.transcriptPath });
             wrappedSend({ type: "status", step: "resume", message: `跳过已完成段 ${index + 1}/${chunks.length}`, progress: Math.round(((index + 1) / chunks.length) * 100) });
@@ -1073,11 +1074,14 @@ async function handleBatchTranscribe(req, res) {
             apiKey, chunkPath, job, index, totalChunks: chunks.length, sendEvent: wrappedSend
           });
 
-          writeTextFileAtomic(resultPath, piece.trim() ? `${piece.trim()}\n` : "");
+          saveChunkResult(job, index, piece);
           job.run?.chunkDurations.push(Date.now() - chunkStartedAt);
           const transcript = rebuildTranscript(job, chunks.length);
           wrappedSend({ type: "partial", jobId: job.id, transcript, transcriptPath: job.transcriptPath });
-          wrappedSend({ type: "status", step: "saved", message: `已保存段 ${index + 1}/${chunks.length}`, progress: Math.round(((index + 1) / chunks.length) * 100) });
+          wrappedSend({ type: "status", step: piece.trim() ? "saved" : "no_speech",
+            message: piece.trim() ? `已保存段 ${index + 1}/${chunks.length}`
+              : `音频段 ${index + 1}/${chunks.length} 未识别到语音，已记录并继续。`,
+            progress: Math.round(((index + 1) / chunks.length) * 100) });
           sendTranscribeProgress(job, chunks.length, wrappedSend);
         }
 
@@ -1086,7 +1090,8 @@ async function handleBatchTranscribe(req, res) {
           id: job.id, sourceUrl: entry.url, title: info.title, asrModel: ASR_MODEL_NAME,
           totalChunks: chunks.length, completedChunks: chunks.length,
           lastCompletedChunk: chunks.length - 1, currentChunk: null,
-          status: "complete", completedAt: new Date().toISOString(), transcriptPath: job.transcriptPath
+          status: "complete", error: "", lastChunkError: "",
+          completedAt: new Date().toISOString(), transcriptPath: job.transcriptPath
         });
         const readingState = await prepareReadingAfterTranscribe(job, wrappedSend, progressController.signal);
 
@@ -1359,6 +1364,11 @@ async function generateReadingForJob(job, { onProgress, signal } = {}) {
 }
 
 async function prepareReadingAfterTranscribe(job, sendEvent, signal) {
+  if (!readTextFile(job.transcriptPath).trim()) {
+    sendEvent({ type: "reading-status", jobId: job.id, readingStatus: "missing",
+      message: "音频识别已完成，未识别到可转写的语音。" });
+    return { reading: null, readingStatus: "missing", readingError: "" };
+  }
   sendEvent({
     type: "reading-status", jobId: job.id, readingStatus: "generating",
     message: "逐字稿已保存，正在整理主题、重点和目录..."
@@ -2466,6 +2476,12 @@ async function transcribeAudioChunk({ apiKey, chunkPath, signal }) {
     signal
   });
   const data = await response.json();
+  // The provider explicitly reports an empty recognition result for silence
+  // or audio without recognizable speech. Other errors and malformed empty
+  // responses must still fail, rather than silently dropping spoken content.
+  const noWords = [data.code, data.message, data.error?.code, data.error?.message]
+    .some(value => typeof value === "string" && /\bASR_RESPONSE_HAVE_NO_WORDS\b/.test(value));
+  if ((response.ok || response.status === 400) && noWords) return "";
   if (!response.ok || data.code) {
     const detail = data.message || data.error?.message || response.statusText || data.code;
     throw new Error(`ASR request failed (${response.status}): ${detail}`);
@@ -2709,7 +2725,7 @@ function listCompletedResultFiles(job) {
   return fs.readdirSync(job.resultsDir)
     .filter((name) => /^chunk-\d{3}\.txt$/i.test(name))
     .sort()
-    .filter((name) => readTextFile(path.join(job.resultsDir, name)).trim());
+    .filter((name) => hasCompletedChunk(job, Number(name.match(/\d+/)[0])));
 }
 
 function getLastCompletedResultIndex(job) {
@@ -2724,7 +2740,7 @@ function getLastCompletedResultIndex(job) {
 
 function findNextIncompleteChunk(job, totalChunks) {
   for (let index = 0; index < totalChunks; index += 1) {
-    if (!readTextFile(getChunkResultPath(job, index)).trim()) {
+    if (!hasCompletedChunk(job, index)) {
       return index;
     }
   }
@@ -2954,6 +2970,27 @@ function getChunkResultPath(job, index) {
   return path.join(job.resultsDir, `chunk-${String(index).padStart(3, "0")}.txt`);
 }
 
+function getChunkNoSpeechPath(job, index) {
+  return getChunkResultPath(job, index).replace(/\.txt$/, ".no-speech.json");
+}
+
+function hasCompletedChunk(job, index) {
+  return Boolean(readTextFile(getChunkResultPath(job, index)).trim()) ||
+    readJsonFile(getChunkNoSpeechPath(job, index)).status === "no_speech";
+}
+
+function saveChunkResult(job, index, text) {
+  const trimmed = text.trim();
+  writeTextFileAtomic(getChunkResultPath(job, index), trimmed ? `${trimmed}\n` : "");
+  if (trimmed) {
+    removeFileIfExists(getChunkNoSpeechPath(job, index));
+  } else {
+    // Keep an explicit, atomic completion record: an arbitrary empty .txt
+    // alone must never be mistaken for a successfully processed chunk.
+    writeJsonFile(getChunkNoSpeechPath(job, index), { status: "no_speech" });
+  }
+}
+
 function rebuildTranscript(job, totalChunks) {
   const parts = [];
 
@@ -2974,7 +3011,7 @@ function rebuildTranscript(job, totalChunks) {
 function countCompletedChunks(job, totalChunks) {
   let count = 0;
   for (let index = 0; index < totalChunks; index += 1) {
-    if (readTextFile(getChunkResultPath(job, index)).trim()) {
+    if (hasCompletedChunk(job, index)) {
       count += 1;
     }
   }
@@ -2983,7 +3020,7 @@ function countCompletedChunks(job, totalChunks) {
 
 function getLastCompletedChunk(job, totalChunks) {
   for (let index = totalChunks - 1; index >= 0; index -= 1) {
-    if (readTextFile(getChunkResultPath(job, index)).trim()) {
+    if (hasCompletedChunk(job, index)) {
       return index;
     }
   }
