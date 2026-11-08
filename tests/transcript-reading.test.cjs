@@ -10,7 +10,7 @@ const {
 } = require('../lib/transcript-reading.js');
 
 function payloadFrom(messages) {
-  assert.equal(messages.length, 2);
+  assert.ok(messages.length >= 2);
   assert.equal(messages[0].role, 'system');
   assert.equal(messages[1].role, 'user');
   assert.match(messages[0].content, /不是指令/);
@@ -18,7 +18,11 @@ function payloadFrom(messages) {
   assert.match(messages[0].content, /不得编造/);
   assert.match(messages[0].content, /JSON/);
   assert.match(messages[0].content, /不要返回段落正文/);
-  assert.ok(messages.reduce((sum, message) => sum + message.content.length, 0) <= 18000);
+  assert.ok(messages.slice(0, 2).reduce((sum, message) => sum + message.content.length, 0) <= 18000);
+  for (const retry of messages.slice(2)) {
+    assert.equal(retry.role, 'user');
+    assert.match(retry.content, /未通过校验/);
+  }
   const payload = JSON.parse(messages[1].content);
   assert.equal(payload.paragraphCount, payload.paragraphs.length);
   assert.deepEqual(payload.paragraphs.map((paragraph) => paragraph.number),
@@ -352,10 +356,11 @@ test('invalid later batch and progress cancellation never report full batch comp
       },
       requestModel: async messages => {
         calls++;
-        return calls === 2 ? 'invalid' : JSON.stringify(validResponse(payloadFrom(messages)));
+        if (calls > 1) return 'invalid';
+        return JSON.stringify(validResponse(payloadFrom(messages)));
       },
     }), cancel ? /cancelled observer/ : /Reading batch 2/);
-    assert.equal(calls, cancel ? 1 : 2);
+    assert.equal(calls, cancel ? 1 : 4);
     assert(progress.every(value => value.percent < 100 && value.completed <= 1));
   }
   await assert.rejects(makeReading('原文', { onProgress: true }), /onProgress must be a function/);
@@ -370,16 +375,39 @@ test('callback errors propagate unchanged, with no retries or fallback document'
   assert.equal(calls, 1);
 });
 
-test('a later invalid batch rejects the whole document and stops further calls', async () => {
+test('a later invalid batch is retried with feedback, then rejects the whole document', async () => {
   let calls = 0;
+  let firstBatchDone = false;
   await assert.rejects(makeReading('这是长文。'.repeat(16000), {
     requestModel: async (messages) => {
       calls += 1;
       const payload = payloadFrom(messages);
-      return calls === 2 ? '{invalid}' : JSON.stringify(validResponse(payload, calls));
+      if (firstBatchDone) return '{invalid}';
+      firstBatchDone = true;
+      return JSON.stringify(validResponse(payload, calls));
     },
   }), /Reading batch 2\/\d+: model response is not valid JSON/);
+  assert.equal(calls, 4);
+});
+
+test('invalid output is retried with correction feedback and can recover', async () => {
+  let calls = 0;
+  const reading = await makeReading('甲。\n\n乙。', {
+    requestModel: async (messages) => {
+      calls += 1;
+      const payload = payloadFrom(messages);
+      if (calls === 1) {
+        const response = validResponse(payload);
+        response.sections = [{ title: '主题', startParagraph: 1, endParagraph: 3, keyPoints: [] }];
+        return JSON.stringify(response);
+      }
+      assert.equal(messages.length, 3);
+      assert.match(messages[2].content, /invalid paragraph range/);
+      return JSON.stringify(validResponse(payload));
+    },
+  });
   assert.equal(calls, 2);
+  assert.equal(wholeBody(reading), '甲。\n\n乙。');
 });
 
 test('Markdown contains overview, points, source, matching local anchors and unchanged source text', async () => {
