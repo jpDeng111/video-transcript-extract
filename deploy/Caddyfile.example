@@ -1,0 +1,10 @@
+# Replace with your domain, point DNS to your public IP, and forward ports 80/443.
+# Set PUBLIC_URL=https://video.example.com and TRUST_PROXY=1 in .env.server.
+video.example.com {
+    request_body {
+        max_size 64KB
+    }
+    reverse_proxy 127.0.0.1:3081 {
+        flush_interval -1
+    }
+}

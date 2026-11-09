@@ -11,3 +11,11 @@ jobs
 # and these files contain pricing plans and personal context.
 .workbuddy/
 reports/
+
+# Multi-user service credentials, accounts, queues and generated host configuration.
+.env.server
+server-data/
+data/server/
+data/server-task-queue.json*
+deploy/local.video-script-extract.server.plist
+data/download-history.jsonl

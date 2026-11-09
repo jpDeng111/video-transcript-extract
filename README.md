@@ -1,6 +1,82 @@
 # 视频转写问答 Web 应用
 
-本项目是一个仅供本机使用的 Web 小工具：输入视频链接（B 站、YouTube、抖音等），优先下载音频，调用阿里云百炼 `qwen-audio-3.1-asr-flash` 将口播转成文字，并支持基于生成文稿继续提问。
+本项目支持本机使用和多用户服务器两种模式：输入视频链接（B 站、YouTube、抖音等），优先下载音频，调用阿里云百炼 `qwen-audio-3.1-asr-flash` 将口播转成文字，并支持基于生成文稿继续提问。
+
+
+## 把这台 Mac 作为多用户服务器
+
+服务模式需要 Node.js 22.13 或更高版本，以及现有的 `yt-dlp`、`ffmpeg`、`ffprobe`。`npm start` 继续运行个人本机版；`npm run server` 运行多用户版，默认监听 `http://127.0.0.1:3081`。普通本机版拒绝对外监听。
+
+### 首次启动与账号
+
+1. 执行 `npm install`，确认 `.env` 内的 ASR 和问答模型配置可用。多用户版会复用这些服务端配置，费用由站点所有者承担。
+2. 执行 `cp .env.server.example .env.server`，按需要修改端口和额度，然后执行 `npm run server`。
+3. 浏览器打开 `http://127.0.0.1:3081/login`。读取 `server-data/data/server/owner-setup-token.txt` 的初始化码，创建管理员账号；初始化码使用后自动删除。通过公网抢先注册不能成为管理员。
+4. 管理员创建后，其他用户可用邮箱、昵称和至少 10 位的密码注册。邮箱作为登录名，目前没有邮件验证或邮件找回功能。
+5. 登录后，每个人只能看到自己的任务、文稿、问答与译文。使用同一视频链接也会分别建立私人工作区；知道他人的任务 ID 或视频链接不能读取或停止他人的任务。
+
+管理员可在工作台上方展开“站点管理”，查看用户数、队列、磁盘和依赖状态，暂停/开放注册，停用/启用普通用户。停用会撤销该用户会话并停止其后台任务。所有用户均可修改密码、退出登录；修改密码会撤销所有设备的登录状态。会话保存 7 天，重启服务后仍有效。
+
+用户忘记密码时，在服务器终端执行 `npm run accounts -- reset-password 用户邮箱`，生成临时密码并撤销旧会话。请私下交给该用户，再让其登录后修改。此命令不接收明文密码参数，避免密码留在命令历史中。
+
+### 后台常驻
+
+```bash
+npm run service:install
+npm run service:status
+```
+
+安装脚本在当前用户的 `~/Library/LaunchAgents/` 注册独立服务，随该用户登录启动，异常退出自动重启，并用 `caffeinate -i` 阻止空闲睡眠。它使用独立的 `server-data/` 数据目录，保留个人版已有 `jobs/` 和 `data/task-queue.json`。配置变化后再次执行 `npm run service:install` 重新载入。
+
+关闭浏览器或终端不影响处理；服务重启后，队列自动从已保存分段恢复。电脑关机、网络断开、系统强制睡眠或笔记本合盖时，外部用户仍会无法访问；用户退出 macOS 登录也会停止该 LaunchAgent。此配置不是无需用户登录的系统 LaunchDaemon。
+
+- `npm run service:stop`：停止后台服务。
+- `npm run service:uninstall`：卸载自启动，保留数据。
+- `npm run service:prepare`：仅生成可检查的 plist 和本机配置，不注册服务。
+- 日志：`server-data/logs/server.log`、`server-data/logs/server-error.log`。
+- 健康检查：`GET /healthz`（进程存活，不代表模型提供商可用）。
+
+### 让其他用户访问
+
+**同一局域网**：将 `.env.server` 的 `HOST` 改为 `0.0.0.0`，重启服务，访问 `http://这台Mac的局域网IP:3081`。HTTP 仅适用于可信网络内测试；实际账号密码应通过 HTTPS 传输。
+
+**互联网**：需要一个实际可访问的域名及 HTTPS 入口。保持 `HOST=127.0.0.1`，将 `.env.server` 的 `PUBLIC_URL` 设置为浏览器使用的完整 HTTPS 根地址，例如 `https://video.example.com`，并在本机反向代理后设置 `TRUST_PROXY=1`。域名必须与浏览器访问地址完全匹配。配置后 Cookie 自动增加 `Secure`；此时应通过 HTTPS 地址登录，直接 HTTP 地址无法保留安全会话。
+
+可使用 `deploy/Caddyfile.example` 配置 Caddy 反向代理至 `127.0.0.1:3081`。域名 DNS、公网入口和路由器端口转发需要实际网络条件支持。没有公网入站连接时，可使用提供 HTTPS 的隧道，将该域名转发至本机服务，再设置相同的 `PUBLIC_URL`。不要直接把个人本机版端口暴露到公网。
+
+Caddy 的证书申请、续期和反向代理配置见 [自动 HTTPS](https://caddyserver.com/docs/automatic-https) 和 [reverse_proxy 文档](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)。macOS 常驻机制见 [Apple launchd 文档](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)。
+
+### 处理能力与额度
+
+所有用户共用一个 FIFO 转写队列，一次处理一个视频，视频内部继续使用 ASR 分段并发。关闭网页不会取消任务；多用户版仅允许通过队列提交，不能借旧流式接口绕过队列。翻译全站最多 2 个并发，主动问答/主题整理/翻译请求合计最多 4 个。
+
+`.env.server` 默认设置：
+
+| 配置 | 默认值 | 用途 |
+| --- | --- | --- |
+| `MAX_USERS` | 100 | 注册账号上限，包含已停用账号 |
+| `DAILY_TASK_LIMIT` | 20 | 每用户每日接收的视频任务数，重试也计入 |
+| `PENDING_TASK_LIMIT` | 10 | 每用户同时等待或处理的任务上限 |
+| `DAILY_AI_LIMIT` | 100 | 每用户每日主动问答/整理/翻译请求数，失败请求也计入 |
+| `PLAYLIST_LIMIT` | 20 | 单次允许解析的合集条目上限 |
+| `MAX_VIDEO_SECONDS` | 7200 | 单个视频最大时长，默认 2 小时 |
+
+日额度在 UTC 零点（北京时间早上 8 点）重置。自动主题整理包含在视频任务中。配额是请求与任务数限制，不是模型费用账单；重新提交已完成视频仍计为新任务。同一待处理链接重复添加会去重。合集同时受单次条目数、每日额度和待处理数量约束。磁盘空闲不足 2GB 时暂停接收新任务；单个媒体文件下载限制 1GB，直播不接收。
+
+服务模式仅允许 B 站、YouTube、抖音、TikTok、小红书及 X 的站点域名，并关闭 yt-dlp 通用网页提取器、个人配置文件和 Chrome/文件 Cookies，避免远程用户借用电脑所有者的浏览器登录态。需要视频平台登录才能下载的内容可能无法处理。站点运营者的 API Key 仅保留在服务器，不发送给浏览器。密码使用 scrypt 加随机盐保存，会话使用随机令牌且数据库只保存其哈希；接口设置同源校验、请求大小和速率限制。
+
+### 数据与备份
+
+- 账号、哈希会话、额度与注册开关：`server-data/data/server/accounts.sqlite`（运行中还可能有 `-wal`、`-shm` 文件）。
+- 多用户队列：`server-data/data/server-task-queue.json`。
+- 私人文稿与媒体：`server-data/jobs/users/<用户ID>/<任务ID>/`。
+- `.env.server`、`server-data/`、账号数据库和运行日志已加入 Git 忽略规则。
+
+备份前执行 `npm run service:stop`，复制整个 `server-data/` 和 `.env.server`、`.env` 到安全位置，再执行 `npm run service:install`。恢复时先停服，再恢复整套目录及配置，避免只恢复文稿却丢失账号映射。用户数据不会自动清理，请定期检查磁盘与日志容量。
+
+### 验证
+
+`npm test` 包含账号、初始化保护、Cookie、会话撤销、每日额度、多用户同时提交同一视频、跨用户读取/下载/翻译/停止隔离以及原有转写回归。测试使用本机模拟提供商，不产生真实模型费用。`env -u ELECTRON_RUN_AS_NODE ./node_modules/.bin/electron tests/server-ui.cjs` 验证首次管理员创建、普通注册、修改密码、退出和手机布局。
 
 ## 功能特性
 
@@ -15,7 +91,7 @@
 ## 技术栈
 
 - 前端：原生 HTML / CSS / JS（零依赖）
-- 后端：原生 Node.js `http` 服务（零 npm 依赖）
+- 后端：原生 Node.js `http` 服务；服务模式使用内置 SQLite 保存账号、会话和用量
 - 视频下载：`yt-dlp`
 - 视频处理：`ffmpeg` / `ffprobe`
 - 语音转写：阿里云百炼通用 API `qwen-audio-3.1-asr-flash`（原生 HTTP 接口，独立配置 Key 与地址）
@@ -74,6 +150,42 @@ npm start
 队列保存在应用数据目录的 `data/task-queue.json`，刷新或关闭浏览器窗口不会停止后台处理；退出服务或桌面应用后，未完成任务会在下次启动时恢复。标题提取失败时显示“未获取到视频标题”，识别完成后以实际标题更新。
 
 API：`GET /api/queue` 查看队列；`POST /api/queue` 提交 `{ "url": "视频或合集链接" }`；`POST /api/queue/<id>/cancel` 停止；`POST /api/queue/<id>/retry` 从断点继续。原单视频、合集流式接口继续保留。
+
+## 日期热力图与下载记录
+
+视频输入框下方新增“下载记录”。左侧用最近 16 周的日历热力图显示每天的记录数量，颜色越深表示越多；点击日期，右侧仅显示当天的记录。可切换月份、直接选择日期或回到今天，日期按浏览器所在时区归档，页面会显示当前时区。当天记录较多时每页显示 20 条，支持翻页；键盘方向键可移动日期焦点，Enter 选中日期。
+
+两种记录可独立切换：
+
+- **视频记录**：按视频添加时间归档，显示处理状态，可打开已保存的文稿或下载原文/阅读版。重试保留原始添加日期。旧版直接转写产生的本地任务也会收录；缺少创建时间时使用任务目录的创建时间。
+- **文稿下载**：记录原文、主题阅读版、译文与双语文件的下载时间、格式和目标语言，支持再次下载。只有成功发送文稿的请求才产生记录，失败的下载不计入。此记录表示服务器已发送文件，无法确认用户最终是否在浏览器中保存到磁盘。
+
+之前的版本没有记录文稿下载事件，因此无法补齐启用该功能之前的文件下载历史。视频历史可以读取已有任务，不需要重新下载或转写。多用户模式下，两类记录都仅限当前账号；切换日期或翻页不会改变后台队列或停止处理。
+
+文件下载日志：个人版 `data/download-history.jsonl`，多用户版 `server-data/data/server/downloads/<用户ID>.jsonl`。日志保存在服务器，刷新页面或重启服务后保留，已排除在 Git 提交之外。再次下载会生成一条新的下载记录。
+
+API：`GET /api/history?kind=videos&date=2026-11-09&from=2026-08-01&to=2026-11-30&timezone=Asia%2FShanghai&page=1`。`kind=files` 查询文件下载；日期范围最多 371 天，返回每日计数及所选日期的分页记录。`env -u ELECTRON_RUN_AS_NODE ./node_modules/.bin/electron tests/history-ui.cjs` 验证日历交互、双视图切换、翻页、空状态、迟到响应隔离和响应式布局。
+
+## 全文翻译与界面语言
+
+转写完成后，打开“翻译”页签，选择目标语言，再点击“生成完整翻译”。支持英语、简体中文、繁体中文、日语、韩语、西班牙语、法语、德语、葡萄牙语、印尼语、越南语、泰语和阿拉伯语。可切换纯译文与逐段双语对照，分别下载 Markdown 文件；原始逐字稿与主题阅读版始终保留，问答仍以原文为依据。
+
+翻译使用现有 `DASHSCOPE_API_KEY`、`DASHSCOPE_BASE_URL` 与 `DASHSCOPE_CHAT_MODEL`，无需重新下载视频或识别音频。模型按全文分批翻译，校验段落编号、顺序和覆盖范围；每个有效批次保存断点。中断或失败后可重试，已保存的段落不会重复请求。切换语言会保留各语言结果，原文发生变化后旧译文自动失效。最多同时处理两个翻译任务，“停止翻译”仅停止所选语言。
+
+问答和翻译关闭 Qwen3 系列的深度思考，以减少等待。问答会逐步显示回答，切换文稿会取消旧请求。模型请求按首包等待、连续无数据和总时长分别设置超时，对临时网络故障或限流最多重试一次；已经向用户显示内容的问答不会自动重发。翻译每批输入最多 4500 字符（含提示词与 JSON），遇到超时或输出长度限制会继续拆小批次；已验证的完整段落持续保存，不会将截断的译文当作成功结果。
+
+译文保存在 `jobs/<hash>/translations/<语言代码>.json`，并生成纯译文与双语 Markdown。翻译由 AI 生成，重要细节应对照原文核实。
+
+页面右上角可在中文和 English 之间切换并记忆选择；界面语言与文稿翻译目标语言分别设置。
+
+**English:** After transcription finishes, open **Translation**, choose a target language, and select **Translate full transcript**. Read the translation alone or alongside the original, then download translation or bilingual Markdown. Interrupted translations resume from saved batches. Use the language selector at the top of the page to switch the interface to English.
+
+API：
+
+- `GET /api/translation?jobId=<id>&targetLanguage=en`：读取结果及进度，也可使用 `url` 定位任务。
+- `POST /api/translation`：提交 `{ "jobId": "<id>", "targetLanguage": "en" }`，生成或从断点继续翻译。
+- `POST /api/translation/cancel`：同样的请求体，停止该任务的指定语言翻译。
+- `GET /api/download?jobId=<id>&format=translation&targetLanguage=en`：下载译文；`format=bilingual` 下载双语文稿。
 
 ## 合集批量转写
 

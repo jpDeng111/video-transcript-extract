@@ -74,6 +74,8 @@ let historyData = jobFixture();
 let holdNextJob = false;
 let nextJobStatus = 200;
 let readingMode = "success";
+let askMode = "json";
+let askControl = null;
 let streamControl = null;
 let batchControl = null;
 let progressControl = null;
@@ -84,9 +86,14 @@ ipcMain.on("app:notify", (_event, payload) => notifications.push(payload));
 const server = http.createServer((req, res) => {
   const requestUrl = new URL(req.url, "http://localhost");
   const pathname = requestUrl.pathname;
+  if (pathname === "/vendor/markdown-it.js") {
+    res.writeHead(200, { "Content-Type": "application/javascript" });
+    return res.end(fs.readFileSync(require.resolve("markdown-it/browser")));
+  }
   const files = {
     "/": ["public/index.html", "text/html"],
     "/app.js": ["public/app.js", "application/javascript"],
+    "/answer-markdown.js": ["public/answer-markdown.js", "application/javascript"],
     "/styles.css": ["public/styles.css", "text/css"]
   };
   if (files[pathname]) {
@@ -193,7 +200,16 @@ const server = http.createServer((req, res) => {
       return json(200, result);
     }
     if (pathname === "/api/ask") {
-      return json(200, { jobId: data.jobId || HISTORY_JOB, answer: "模拟回答：主题帮助阅读，原始文稿始终保留。" });
+      if (askMode !== "json") {
+        res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8" });
+        send({ type: "answer-delta", text: `**分段回答** ${HOSTILE}` });
+        askControl = {
+          finish: () => { send({ type: "answer-done", jobId: data.jobId, answer: `**完整回答** ${HOSTILE}\n\n### 核心观点\n\n- 重点一\n- 重点二\n\n> 原文中的依据。\n\n\`\`\`js\nconst example = "${'long-code-'.repeat(35)}";\n\`\`\`\n\n| 项目 | 内容 |\n| --- | --- |\n| 主题 | 保留原文 |` }); res.end(); },
+          interrupt: () => res.end(),
+        };
+        return;
+      }
+      return json(200, { jobId: data.jobId || HISTORY_JOB, answer: "模拟回答：**主题帮助阅读**，原始文稿始终保留。" });
     }
     if (pathname === "/api/download") {
       const reading = requestUrl.searchParams.get("format") === "reading";
@@ -380,18 +396,75 @@ async function testReading(desktop) {
   await js("document.querySelector('[data-question]').value = '这期视频的核心观点是什么？'");
   await click("[data-ask]");
   await waitFor("document.querySelector('[data-answer]').textContent.includes('模拟回答')");
+  assert.equal(await js("document.querySelector('[data-answer] strong')?.textContent"), "主题帮助阅读", "JSON answers render Markdown");
   assert.equal(requests.filter(req => req.pathname === "/api/ask").at(-1).body.jobId, HISTORY_JOB);
+  askMode = "stream";
+  await click("[data-ask]");
+  await waitFor("document.querySelector('[data-answer]').textContent.includes('分段回答')");
+  assert.equal(await js("document.querySelector('[data-answer] strong')?.textContent"), "分段回答", "streamed answer renders Markdown before completion");
+  assert.equal(await js("document.querySelector('[data-ask]').disabled"), true, "answer visible before stream completes");
+  assert.equal(await js("document.querySelector('[data-answer] img') !== null"), false, "streamed model content remains text");
+  askControl.finish();
+  await waitFor("!document.querySelector('[data-ask]').disabled");
+  assert((await js("document.querySelector('[data-answer]').textContent")).startsWith("完整回答"));
+  const formatted = await js(`(() => {
+    const answer = document.querySelector('[data-answer]');
+    return { strong: answer.querySelector('strong')?.textContent,
+      heading: answer.querySelector('h3')?.textContent, items: answer.querySelectorAll('ul > li').length,
+      quote: Boolean(answer.querySelector('blockquote')), code: Boolean(answer.querySelector('pre > code')),
+      table: Boolean(answer.querySelector('.answer-table table')), inert: !answer.querySelector('img, script'),
+      rawStars: answer.textContent.includes('**') };
+  })()`);
+  assert.deepEqual(formatted, { strong: "完整回答", heading: "核心观点", items: 2,
+    quote: true, code: true, table: true, inert: true, rawStars: false });
+  await js("document.querySelector('[data-answer]').scrollIntoView()");
+  await settleResponses();
+  fs.writeFileSync(path.join(tempRoot, `frontend-answer-${mode}.png`), (await win.webContents.capturePage()).toPNG());
+  win.webContents.debugger.attach("1.3");
+  await win.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride", {
+    width: 390, height: 844, deviceScaleFactor: 1, mobile: false
+  });
+  await settleResponses();
+  await js("document.querySelector('[data-answer]').scrollIntoView()");
+  await settleResponses();
+  assert.equal(await js("document.documentElement.scrollWidth > innerWidth"), false, "Markdown code and tables must not overflow narrow screens");
+  const mobileAnswer = await win.webContents.debugger.sendCommand("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+  fs.writeFileSync(path.join(tempRoot, `frontend-answer-${mode}-mobile.png`), Buffer.from(mobileAnswer.data, "base64"));
+  await win.webContents.debugger.sendCommand("Emulation.clearDeviceMetricsOverride");
+  win.webContents.debugger.detach();
+  await settleResponses();
+  await click("[data-ask]");
+  await waitFor("document.querySelector('[data-answer]').textContent.includes('分段回答')");
+  askControl.interrupt();
+  await waitFor("document.querySelector('[data-answer]').textContent.includes('回答尚未完成')");
+  await waitFor("!document.querySelector('[data-ask]').disabled");
+  askMode = "json";
   pass("history full text, generation failure/retry, button lock, safe error and QA");
 
   await win.webContents.executeJavaScript("document.querySelector('.transcript-panel').scrollIntoView()");
   await settleResponses();
   fs.writeFileSync(path.join(tempRoot, `frontend-reading-${mode}.png`), (await win.webContents.capturePage()).toPNG());
-  const wide = await js(`(() => {
+  const besideStatus = await js(`(() => {
     const panel = document.querySelector('.transcript-panel').getBoundingClientRect();
     const workspace = document.querySelector('.workspace').getBoundingClientRect();
-    return Math.abs(panel.width - workspace.width) < 2;
+    const status = document.querySelector('.status-panel').getBoundingClientRect();
+    return Math.abs(panel.left - workspace.left) < 2 && panel.right <= status.left
+      && Math.abs(panel.top - status.top) < 2;
   })()`);
-  assert(wide, "transcript must span both workspace columns");
+  assert(besideStatus, "saved transcript must occupy the left column beside status");
+  await js("document.querySelector('.reading-layout').scrollIntoView()");
+  await settleResponses();
+  const desktopToc = await js(`(() => {
+    const toc = document.querySelector('.reading-toc');
+    const sections = document.querySelector('.reading-sections').getBoundingClientRect();
+    const bounds = toc.getBoundingClientRect();
+    return { right: bounds.left >= sections.right, sticky: getComputedStyle(toc).position === 'sticky',
+      overflow: document.documentElement.scrollWidth > innerWidth };
+  })()`);
+  assert.equal(desktopToc.right, true, "chapter directory must sit to the right of the reading text");
+  assert.equal(desktopToc.sticky, true, "chapter directory must remain available while reading");
+  assert.equal(desktopToc.overflow, false);
+  fs.writeFileSync(path.join(tempRoot, `frontend-reading-${mode}-topics.png`), (await win.webContents.capturePage()).toPNG());
   win.setSize(390, 844);
   await settleResponses();
   await js("document.querySelector('.transcript-panel').scrollIntoView()");
@@ -409,7 +482,7 @@ async function testReading(desktop) {
   fs.writeFileSync(path.join(tempRoot, `frontend-reading-${mode}-mobile-topics.png`), (await win.webContents.capturePage()).toPNG());
   win.setSize(1100, 800);
   await settleResponses();
-  pass("full-width reading spread and narrow-screen stacked layout");
+  pass("saved transcript beside status, right sticky chapter directory and narrow-screen stacked layout");
 
   // Exercise URL fallback for both download formats, then generation without an ID.
   historyData = { ...jobFixture(), id: undefined, reading: makeReading(), readingStatus: "ready" };
@@ -1252,7 +1325,7 @@ async function main() {
     win = new BrowserWindow({
       width: 1100, height: 800,
       webPreferences: {
-        contextIsolation: true, nodeIntegration: false, sandbox: true,
+        contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false,
         ...(desktop ? { preload: path.join(root, "electron/preload.js") } : {})
       }
     });

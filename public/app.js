@@ -1,3 +1,126 @@
+// UI language is independent of the transcript and translation languages.
+let interfaceLanguage = "zh-CN";
+try { if (localStorage.getItem("interface-language") === "en") interfaceLanguage = "en"; } catch {}
+const uiTextSources = new Map();
+const uiAttributeSources = [];
+const englishUi = {
+  "视频转写问答": "Video transcript reader", "界面语言": "Interface language", "视频处理工作台": "Video workspace", "处理状态": "Processing status", "文稿视图": "Transcript views", "翻译进度": "Translation progress", "翻译显示方式": "Translation display mode",
+  "音频、分段和文稿保存在本机": "Audio, segments, and transcripts are saved on this computer in", "。仅识别声音，不包含画面文字；平台没有独立音轨时会提取含声音的视频。": ". Only speech is transcribed; on-screen text is excluded. A video stream may be used when separate audio is unavailable.", "本地结果：": "Local result: ",
+  "https://www.bilibili.com/video/BV... 或其他视频平台链接": "https://www.youtube.com/watch?v=... or another video URL", "每完成一个视频分段，这里会显示已经写入本地的文字。": "Saved text appears here as each audio segment is transcribed.", "例如：这期视频的核心观点是什么？": "For example: What are the main arguments in this video?",
+  "未收到当前文稿的翻译状态，请重试。": "No valid translation status was received for this transcript. Try again.", "未收到当前文稿的完整翻译，请重试。": "No complete translation was received for this transcript. Try again.",
+  "输入视频链接（B 站、YouTube、抖音等），优先提取音频并按段识别口播。文稿生成后，可以直接围绕内容提问。": "Paste a video link to extract its audio and transcribe it in sections. Read the full transcript, translate it, and ask questions about its contents.",
+  "视频链接": "Video URL", "提取并转写": "Extract and transcribe", "读取本地进度": "Load saved progress",
+  "任务队列": "Task queue", "按添加顺序处理，可继续添加链接。任务会保存在本机；关闭窗口后继续处理，退出应用后下次启动继续。": "Videos run in order. Add more links at any time. The queue is saved on this computer and resumes when the app restarts.",
+  "还没有任务，添加视频链接即可开始。": "No tasks yet. Add a video link to begin.",
+  "等待提交视频链接。": "Waiting for a video link.", "等待提交视频链接，或读取本地进度。": "Add a video link or load saved progress.",
+  "总进度 · 估算": "Overall progress · estimated", "总进度 · 已完成": "Overall progress · complete", "等待开始": "Waiting to start", "处理结束": "Processing complete",
+  "准备与检测": "Preparation", "下载媒体": "Downloading media", "音频转换": "Converting audio", "音频分段": "Splitting audio", "逐段转写": "Transcribing", "主题整理": "Organizing topics",
+  "各阶段加权估算，非实际完成比例。": "Weighted estimate across stages, not a measured completion ratio.", "真实分段完成数会单独显示；仅任务结束后到达 100%。": "Completed segments are shown separately. Progress reaches 100% only after processing ends.",
+  "已完成": "Complete", "下次继续": "Resume from", "尚未开始": "Not started", "任务状态": "Task status", "等待": "Waiting", "尚未生成": "Not generated",
+  "停止处理": "Stop processing", "合集进度": "Playlist progress", "已处理 · 估算": "Processed · estimated", "已处理 · 已结束": "Processed · finished",
+  "已保存文稿": "Saved transcript", "下载阅读版 · Markdown": "Download reading view · Markdown", "下载原文": "Download transcript",
+  "主题阅读": "Reading view", "逐字稿": "Transcript", "翻译": "Translation", "翻译为": "Translate into", "生成完整翻译": "Translate full transcript", "停止翻译": "Stop translation",
+  "完整转写后，可将原始逐字稿翻译为其他语言。": "Complete the transcription to translate the full original transcript.",
+  "只看译文": "Translation only", "双语对照": "Bilingual", "下载译文 · Markdown": "Download translation · Markdown", "下载双语 · Markdown": "Download bilingual · Markdown",
+  "译文由 AI 生成，可能有误；请结合原文核对。原始逐字稿和问答依据保持独立。": "AI translations can contain errors. Check the original when needed. The original transcript and the source used for Q&A remain separate.",
+  "转写结束后，将自动整理主题、重点与目录。原始逐字稿始终保留。": "Topics, highlights, and a contents list will be generated after transcription. The original transcript is preserved.",
+  "主题整理 · 估算": "Topic organization · estimated", "主题整理 · 已完成": "Topic organization · complete", "等待整理批次进度。": "Waiting for organization progress.", "独立整理，不影响原始逐字稿。": "The reading view is generated separately from the original transcript.",
+  "生成主题阅读": "Generate reading view", "主题阅读 / 概览": "Reading view / Overview", "文稿重点": "Highlights", "主题目录": "Contents",
+  "概览、重点与主题标题由 AI 整理，可能有误，请对照原文核实。正文仅移除软件分块标记并分段，未作删改。": "AI-generated summaries, highlights, and topic headings may contain errors. Check the original. Body text only removes software chunk markers and adds paragraph breaks.",
+  "文稿问答": "Transcript Q&A", "基于当前 transcript.txt": "Based on the original transcript", "提问": "Ask", "转写完成后，可以在这里提问。": "Ask questions here after transcription completes.",
+  "处理日志": "Activity", "最近 8 条": "Last 8 entries", "加入任务队列": "Add to queue", "处理中...": "Processing…", "正在停止...": "Stopping…", "正在停止，请稍候...": "Stopping. Please wait…",
+  "按主题阅读，原始逐字稿完整保留。": "Read by topic. The complete original transcript is preserved.",
+  "正在整理主题、重点与目录，请稍候。你仍可切换查看逐字稿。": "Organizing topics, highlights, and contents. You can still read the original transcript.",
+  "主题整理失败，原始逐字稿不受影响。可以重试。": "The reading view could not be generated. Your original transcript is safe. Try again.",
+  "这份文稿尚未整理。生成主题阅读，更轻松地回看重点与原文。": "Generate a reading view to explore topics, highlights, and the original text.",
+  "正在整理...": "Organizing…", "重试主题整理": "Retry reading view", "对应原文": "Original text", "视频文稿": "Video transcript", "主题": "Topic",
+  "现在可以基于这份文稿提问。": "You can now ask questions about this transcript.", "正在根据文稿生成回答...": "Answering from the original transcript…", "没有生成回答。": "No answer was generated.", "思考中...": "Thinking…",
+  "等待中": "Queued", "获取标题": "Fetching title", "处理中": "Processing", "失败": "Failed", "已停止": "Stopped", "查看文稿": "View transcript", "取消": "Cancel", "停止": "Stop", "继续处理": "Resume", "打开原视频": "Open original video",
+  "等待处理": "Queued", "等待继续": "Waiting to resume", "等待恢复": "Waiting to resume", "正在处理音频": "Processing audio", "处理失败": "Processing failed", "已停止，已完成的分段保留": "Stopped. Completed segments are preserved.",
+  "音频识别已完成，未识别到可转写的语音。": "Audio processing complete. No speech was detected.", "逐字稿已保存，正在整理主题、重点和目录...": "Transcript saved. Organizing topics, highlights, and contents…", "主题阅读版已保存。": "Reading view saved.", "主题整理暂未完成，逐字稿已保留，可以稍后重试。": "The reading view is not ready. The transcript is saved; try again later.",
+  "找到已有规范化音频，跳过下载。": "Using existing converted audio. Download skipped.", "找到未完成的音频文件，重新生成。": "Rebuilding an incomplete audio file.", "找到未完成的源音频，重新下载。": "Downloading incomplete source audio again.", "正在用 yt-dlp 提取音频...": "Extracting audio…", "找到已有源音频，跳过下载。": "Using existing source audio. Download skipped.", "正在用 ffmpeg 规范化音频...": "Converting audio…", "找到未完成的音频分段，重新切分。": "Rebuilding incomplete audio segments.", "正在解析合集视频列表...": "Loading playlist videos…",
+  "正在获取视频标题…": "Fetching video title…", "正在解析视频标题，现有队列会继续处理。": "Fetching the video title. Existing tasks continue processing.", "队列连接暂时中断，正在重试；后台任务会继续。": "Queue connection interrupted. Retrying; background tasks continue.",
+  "等待阶段进度；总百分比为加权估算。": "Waiting for stage progress. Overall progress is a weighted estimate.", "已结束处理，可查看已保存文稿。": "Processing finished. Open the saved transcript to read the results.",
+  "进度已停止，保留当前数值；可读取本地进度或重试。": "Processing stopped. Load saved progress or try again.",
+  "暂未收到新进度，仍在等待处理结果；耗时较长不代表故障。估算不会跨越当前阶段或批次。": "Waiting for new progress. A long wait does not necessarily mean an error. Estimates stay within the current stage or batch.",
+  "每次推进 1%；估算仅限当前阶段或批次，结束前不会到达 100%。": "Progress advances one point at a time within the current stage or batch and stays below 100% until completion.",
+  "正在检测是否为合集...": "Checking for a playlist…", "准备任务...": "Preparing task…", "正在主题整理，请稍候。": "Organizing topics. Please wait…", "转写完成 · 主题整理待重试": "Transcription complete · retry reading view",
+  "转写完成，结果已保存到本地。": "Transcription complete. Results saved on this computer.", "转写与主题整理完成，结果已保存到本地。": "Transcription and reading view complete. Results saved on this computer.",
+  "原文已保存，主题整理待恢复；可读取本地进度或重试。": "Original saved. Load saved progress or retry the reading view.", "原文已保存，正在同步主题整理进度。": "Original saved. Syncing reading view progress.",
+  "preparing": "Preparing", "downloading": "Downloading", "normalizing": "Converting audio", "splitting": "Splitting audio", "transcribing": "Transcribing", "complete": "Complete", "failed": "Failed", "stopped": "Stopped",
+  "正在读取已保存的翻译…": "Loading saved translation…", "正在翻译完整文稿，可继续阅读原文。": "Translating the full transcript. You can keep reading the original.", "翻译完成，原文完整保留。": "Translation complete. The full original is preserved.", "翻译失败，可重试；原文不受影响。": "Translation failed. Try again; the original is unaffected.", "选择目标语言后，生成完整文稿翻译。": "Choose a language to translate the full transcript.", "已停止翻译，可重试。": "Translation stopped. You can try again.", "正在停止翻译…": "Stopping translation…", "正在翻译…": "Translating…", "重试翻译": "Retry translation", "原文": "Original", "译文": "Translation"
+};
+function ui(text) {
+  const source = String(text ?? "");
+  if (interfaceLanguage !== "en") return source;
+  if (englishUi[source]) return englishUi[source];
+  const patterns = [
+    [/^已等待 (.+)$/, (_, time) => `Elapsed ${time}`],
+    [/^(\d{1,2}:\d{2}:\d{2}) (.+)$/, (_, time, message) => `${time} ${ui(message)}`],
+    [/^音频已就绪：(.+)$/, (_, title) => `Audio ready: ${title}`],
+    [/^音频已切成 (\d+) 段。$/, (_, total) => `Audio split into ${total} segments.`],
+    [/^跳过已完成音频段 (\d+)\/(\d+)。$/, (_, done, total) => `Skipping completed audio segment ${done}/${total}.`],
+    [/^正在识别音频段 (\d+)\/(\d+)\.\.\.$/, (_, done, total) => `Transcribing audio segment ${done}/${total}…`],
+    [/^已保存音频段 (\d+)\/(\d+) 到 transcript.txt。$/, (_, done, total) => `Saved audio segment ${done}/${total} to transcript.txt.`],
+    [/^找到 (\d+) 个完整音频分段，跳过切分。$/, (_, total) => `Using ${total} saved audio segments. Splitting skipped.`],
+    [/^音频 (\d+) 秒，正在按 (\d+) 秒切分\.\.\.$/, (_, duration, chunk) => `Splitting ${duration}s of audio into ${chunk}s segments…`],
+    [/^实际已完成 (\d+)\/(\d+) (段|批)$/, (_, done, total, unit) => `${done}/${total} ${unit === "段" ? "segments" : "batches"} completed`],
+    [/^正在(.+)，请稍候。$/, (_, stage) => `${ui(stage)}. Please wait…`],
+    [/^(\d+) 个处理中 · (\d+) 个等待 · (\d+) 个已完成$/, (_, running, waiting, complete) => `${running} processing · ${waiting} queued · ${complete} complete`],
+    [/^第 (\d+) 段$/, (_, n) => `Segment ${n}`], [/^正在第 (\d+) 段$/, (_, n) => `Processing segment ${n}`],
+    [/^(\d+)\/(\d+) 个已处理 · (\d+) 个失败$/, (_, done, total, failed) => `${done}/${total} processed · ${failed} failed`],
+    [/^(\d+)\/(\d+) 个视频$/, (_, done, total) => `${done}/${total} videos`],
+    [/^翻译进度：(\d+)\/(\d+) 段 · (\d+)%$/, (_, done, total, percent) => `${done}/${total} paragraphs · ${percent}%`],
+    [/^翻译进度：(\d+)%$/, (_, percent) => `Translation progress: ${percent}%`],
+    [/^已加入队列：(.+)$/, (_, title) => `Added to queue: ${title}`], [/^已在队列中：(.+)$/, (_, title) => `Already queued: ${title}`],
+    [/^添加失败：(.+)$/, (_, error) => `Could not add task: ${error}`], [/^提问失败：(.+)$/, (_, error) => `Question failed: ${error}`],
+    [/^读取进度失败：(.+)$/, (_, error) => `Could not load progress: ${error}`],
+    [/^本地进度：(\d+)\/(\d+) 段，(.+)。$/, (_, done, total, next) => `Saved progress: ${done}/${total} segments. ${ui(next)}.`],
+    [/^下次从第 (\d+) 段继续$/, (_, n) => `Resume from segment ${n}`], [/^没有待处理片段$/, () => "No remaining segments"]
+  ];
+  for (const [pattern, replace] of patterns) if (pattern.test(source)) return source.replace(pattern, replace);
+  return source;
+}
+function setUiText(element, source) {
+  if (!element) return;
+  const last = ui(source);
+  if (element.textContent !== last) element.textContent = last;
+  uiTextSources.set(element, { source, last });
+}
+function initializeUiLanguage() {
+  for (const element of document.querySelectorAll("[data-ui]")) setUiText(element, element.textContent);
+  const attributes = [["[aria-label]", "aria-label"], ["[placeholder]", "placeholder"]];
+  for (const [selector, attribute] of attributes) for (const element of document.querySelectorAll(selector)) {
+    uiAttributeSources.push({ element, attribute, source: element.getAttribute(attribute) });
+  }
+  applyUiLanguage();
+}
+function applyUiLanguage() {
+  document.documentElement.lang = interfaceLanguage;
+  document.title = ui("视频转写问答");
+  for (const [element, entry] of uiTextSources) {
+    // Answers and other source content may replace initial product copy.
+    if (element.textContent !== entry.last) { uiTextSources.delete(element); continue; }
+    entry.last = ui(entry.source);
+    element.textContent = entry.last;
+  }
+  for (const { element, attribute, source } of uiAttributeSources) element.setAttribute(attribute, ui(source));
+  const selector = document.querySelector("[data-interface-language]");
+  if (selector) selector.value = interfaceLanguage;
+}
+initializeUiLanguage();
+const interfaceLanguageSelect = document.querySelector("[data-interface-language]");
+interfaceLanguageSelect?.addEventListener("change", () => {
+  interfaceLanguage = interfaceLanguageSelect.value === "en" ? "en" : "zh-CN";
+  try { localStorage.setItem("interface-language", interfaceLanguage); } catch {}
+  applyUiLanguage();
+  if (queueSupported) renderTaskQueue();
+  renderReadingState();
+  renderTranslationState();
+  if (reading) renderReadingDocument();
+  if (translation) renderTranslationDocument();
+});
+
 const form = document.querySelector("[data-form]");
 const urlInput = document.querySelector("[data-url]");
 const submitButton = document.querySelector("[data-submit]");
@@ -38,6 +161,28 @@ const etaText = document.querySelector("[data-progress-eta]");
 const queuePanel = document.querySelector("[data-task-queue]");
 const queueList = document.querySelector("[data-queue-list]");
 const queueFeedback = document.querySelector("[data-queue-feedback]");
+const translationView = document.querySelector("[data-translation-view]");
+const translationLanguageSelect = document.querySelector("[data-translation-language]");
+const generateTranslationButton = document.querySelector("[data-generate-translation]");
+const stopTranslationButton = document.querySelector("[data-stop-translation]");
+const translationDownloadButton = document.querySelector("[data-download-translation]");
+const bilingualDownloadButton = document.querySelector("[data-download-bilingual]");
+let translation = null;
+let translationStatus = "missing";
+let translationError = "";
+let translationProgress = { completed: 0, total: 0, percent: 0 };
+let translationMode = "translation";
+let translationLoading = false;
+let translationStopped = false;
+let translationTargetKey = "";
+let translationRequestId = 0;
+let translationPollTimer = null;
+let translationGetController = null;
+let translationPostController = null;
+try {
+  const savedLanguage = localStorage.getItem("translation-language");
+  if (translationLanguageSelect && [...translationLanguageSelect.options].some(option => option.value === savedLanguage)) translationLanguageSelect.value = savedLanguage;
+} catch {}
 let queueSupported = false;
 let queueInitialized = !queuePanel;
 let queueSubmitting = false;
@@ -55,6 +200,10 @@ let historyRequestId = 0;
 let readingRequestId = 0;
 let pendingReadingRequest = 0;
 let qaRequestId = 0;
+let qaRequest = null;
+let qaHasQuestion = false;
+let answerRenderFrame = null;
+let pendingAnswerMarkdown = "";
 let reading = null;
 let readingStatus = "missing";
 let readingError = "";
@@ -222,7 +371,7 @@ function renderEta(state) {
     : 0;
   if (stageEta === null && pendingVideos === 0) {
     etaText.hidden = true;
-    etaText.textContent = "";
+    setUiText(etaText, "");
     return;
   }
   const averageVideo = batchDurations.length
@@ -231,14 +380,14 @@ function renderEta(state) {
   const remaining = Math.max(0, (stageEta || 0) + averageVideo * pendingVideos);
   if (remaining <= 0) {
     etaText.hidden = true;
-    etaText.textContent = "";
+    setUiText(etaText, "");
     return;
   }
   const basis = pendingVideos
     ? `合集剩余 ${pendingVideos} 个视频，按已完成 ${batchDurations.length} 个的平均耗时`
     : etaBasisLabels[eta.basis] || "";
   etaText.hidden = false;
-  etaText.textContent = `${pendingVideos ? "合集预计还需" : "预计还需"} ${formatDuration(remaining)} · 约 ${formatClock(new Date(progressClock.now() + remaining * 1000))} 完成`;
+  setUiText(etaText, `${pendingVideos ? "合集预计还需" : "预计还需"} ${formatDuration(remaining)} · 约 ${formatClock(new Date(progressClock.now() + remaining * 1000))} 完成`);
   etaText.title = basis;
 }
 
@@ -249,7 +398,7 @@ function progressDetail(state) {
 }
 
 function progressNote(state) {
-  if (state.outcome === "done") return "已结束处理，结果可在下方查看。";
+  if (state.outcome === "done") return "已结束处理，可查看已保存文稿。";
   if (state.outcome === "stopped") return "进度已停止，保留当前数值；可读取本地进度或重试。";
   if (state.running && progressClock.now() - state.changed >= 15000) return "暂未收到新进度，仍在等待处理结果；耗时较长不代表故障。估算不会跨越当前阶段或批次。";
   return "每次推进 1%；估算仅限当前阶段或批次，结束前不会到达 100%。";
@@ -258,11 +407,11 @@ function progressNote(state) {
 const overallProgress = createProgressTracker({ stages: progressStages, render(state) {
   setProgress(state.value);
   const label = state.outcome === "done" ? "总进度 · 已完成" : "总进度 · 估算";
-  document.querySelector("[data-progress-label]").textContent = label;
-  document.querySelector("[data-progress-stage]").textContent = state.outcome === "done" ? "处理结束" : state.label;
-  document.querySelector("[data-progress-elapsed]").textContent = `已等待 ${formatElapsed(state.elapsed)}`;
-  document.querySelector("[data-progress-detail]").textContent = progressDetail(state);
-  document.querySelector("[data-progress-note]").textContent = progressNote(state);
+  setUiText(document.querySelector("[data-progress-label]"), label);
+  setUiText(document.querySelector("[data-progress-stage]"), state.outcome === "done" ? "处理结束" : state.label);
+  setUiText(document.querySelector("[data-progress-elapsed]"), `已等待 ${formatElapsed(state.elapsed)}`);
+  setUiText(document.querySelector("[data-progress-detail]"), progressDetail(state));
+  setUiText(document.querySelector("[data-progress-note]"), progressNote(state));
   renderEta(state);
   progressBar.parentElement.setAttribute("aria-label", label);
   progressBar.parentElement.setAttribute("aria-valuetext", `${state.value}%，${label}，${state.label}`);
@@ -271,11 +420,11 @@ const overallProgress = createProgressTracker({ stages: progressStages, render(s
 const readingProgress = createProgressTracker({ stages: [["reading", "主题整理", 0, 99]], render(state) {
   document.querySelector("[data-reading-progress-panel]").hidden = state.outcome === "idle";
   document.querySelector("[data-reading-percent]").textContent = state.value;
-  document.querySelector("[data-reading-elapsed]").textContent = `已等待 ${formatElapsed(state.elapsed)}`;
-  document.querySelector("[data-reading-progress-detail]").textContent = progressDetail(state);
-  document.querySelector("[data-reading-progress-note]").textContent = progressNote(state);
+  setUiText(document.querySelector("[data-reading-elapsed]"), `已等待 ${formatElapsed(state.elapsed)}`);
+  setUiText(document.querySelector("[data-reading-progress-detail]"), progressDetail(state));
+  setUiText(document.querySelector("[data-reading-progress-note]"), progressNote(state));
   const label = state.outcome === "done" ? "主题整理 · 已完成" : "主题整理 · 估算";
-  document.querySelector("[data-reading-progress-label]").textContent = label;
+  setUiText(document.querySelector("[data-reading-progress-label]"), label);
   const bar = document.querySelector("[data-reading-progress]");
   bar.style.width = `${state.value}%`;
   bar.parentElement.setAttribute("aria-valuenow", String(state.value));
@@ -343,11 +492,13 @@ function pollReadingProgress(target, requestId, { followResult = false } = {}) {
 function selectTranscriptView(view) {
   readingView.hidden = view !== "reading";
   transcriptOutput.hidden = view !== "raw";
+  if (translationView) translationView.hidden = view !== "translation";
   for (const tab of viewTabs) {
     const selected = tab.dataset.view === view;
     tab.setAttribute("aria-selected", String(selected));
     tab.tabIndex = selected ? 0 : -1;
   }
+  if (view === "translation") syncTranslationTarget();
 }
 
 for (const tab of viewTabs) {
@@ -355,8 +506,9 @@ for (const tab of viewTabs) {
   tab.addEventListener("keydown", (event) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    const next = event.key === "Home" ? viewTabs[0] : event.key === "End" ? viewTabs[1]
-      : viewTabs.find(item => item !== tab);
+    const index = viewTabs.indexOf(tab);
+    const next = event.key === "Home" ? viewTabs[0] : event.key === "End" ? viewTabs.at(-1)
+      : viewTabs[(index + (event.key === "ArrowRight" ? 1 : -1) + viewTabs.length) % viewTabs.length];
     selectTranscriptView(next.dataset.view);
     next.focus();
   });
@@ -378,11 +530,16 @@ function resetDocument() {
   flushChunkNotify();
   lastLegacyLog = { message: "", stage: "", at: -Infinity };
   qaRequestId += 1;
+  qaRequest?.abort();
+  qaRequest = null;
+  qaHasQuestion = false;
+  clearAnswerRender();
   documentUrl = urlInput.value.trim();
   activeJobId = "";
   transcriptComplete = false;
+  resetTranslation();
   transcriptOutput.value = "";
-  transcriptPath.textContent = "尚未生成";
+  setUiText(transcriptPath, "尚未生成");
   reading = null;
   readingStatus = "missing";
   readingError = "";
@@ -391,7 +548,7 @@ function resetDocument() {
   readingPoints.replaceChildren();
   readingToc.replaceChildren();
   readingSections.replaceChildren();
-  answerOutput.textContent = "转写完成后，可以在这里提问。";
+  setQaPrompt("转写完成后，可以在这里提问。");
   setAskBusy(false);
   selectTranscriptView("reading");
   renderReadingState();
@@ -480,7 +637,7 @@ function renderReadingDocument() {
     const points = document.createElement("ul");
     points.className = "topic-key-points";
     appendPoints(points, section.keyPoints);
-    article.append(points, textElement("p", "对应原文", "original-label"));
+    article.append(points, textElement("p", ui("对应原文"), "original-label"));
     for (const paragraph of section.paragraphs || []) {
       article.append(textElement("p", paragraph, "topic-paragraph"));
     }
@@ -494,17 +651,17 @@ function renderReadingState() {
   readingState.dataset.state = readingStatus;
   readingView.setAttribute("aria-busy", String(generating));
   readingDocument.hidden = !ready;
-  readingMessage.textContent = ready ? "按主题阅读，原始逐字稿完整保留。"
+  setUiText(readingMessage, ready ? "按主题阅读，原始逐字稿完整保留。"
     : generating ? "正在整理主题、重点与目录，请稍候。你仍可切换查看逐字稿。"
     : readingStatus === "failed" ? "主题整理失败，原始逐字稿不受影响。可以重试。"
     : transcriptComplete ? "这份文稿尚未整理。生成主题阅读，更轻松地回看重点与原文。"
-    : "转写结束后，将自动整理主题、重点与目录。原始逐字稿始终保留。";
+    : "转写结束后，将自动整理主题、重点与目录。原始逐字稿始终保留。");
   readingErrorOutput.textContent = readingError;
   readingErrorOutput.hidden = readingStatus !== "failed" || !readingError;
   generateReadingButton.hidden = ready || !transcriptComplete;
   generateReadingButton.disabled = generating;
-  generateReadingButton.textContent = generating ? "正在整理..."
-    : readingStatus === "failed" ? "重试主题整理" : "生成主题阅读";
+  setUiText(generateReadingButton, generating ? "正在整理..."
+    : readingStatus === "failed" ? "重试主题整理" : "生成主题阅读");
   const hasTarget = Boolean(activeJobId || documentUrl);
   downloadButton.disabled = !transcriptComplete || !hasTarget;
   readingDownloadButton.disabled = !ready || !hasTarget;
@@ -566,6 +723,7 @@ function completeDocument(event) {
   if (typeof event.transcript === "string") renderTranscript(event.transcript);
   if (event.transcriptPath) transcriptPath.textContent = event.transcriptPath;
   transcriptComplete = Boolean(transcriptOutput.value.trim());
+  syncTranslationTarget();
   applyReadingState(event);
   if (readingProgress.get().running) readingProgress.finish(false);
   selectTranscriptView("reading");
@@ -616,6 +774,245 @@ generateReadingButton.addEventListener("click", async () => {
   }
 });
 
+function clearTranslationNetwork() {
+  clearTimeout(translationPollTimer);
+  translationPollTimer = null;
+  translationGetController?.abort();
+  translationPostController?.abort();
+  translationGetController = null;
+  translationPostController = null;
+}
+
+function resetTranslation() {
+  translationRequestId += 1;
+  clearTranslationNetwork();
+  translationTargetKey = "";
+  translation = null;
+  translationStatus = "missing";
+  translationError = "";
+  translationLoading = false;
+  translationStopped = false;
+  translationProgress = { completed: 0, total: 0, percent: 0 };
+  document.querySelector("[data-translation-paragraphs]")?.replaceChildren();
+  renderTranslationState();
+}
+
+function selectedTranslationLanguage() { return translationLanguageSelect?.value || "en"; }
+function translationTarget() { return { ...documentTarget(), targetLanguage: selectedTranslationLanguage() }; }
+function translationPayload(target) {
+  return { ...(target.jobId ? { jobId: target.jobId } : { url: target.url }), targetLanguage: target.targetLanguage };
+}
+function isCurrentTranslation(target, requestId) {
+  return requestId === translationRequestId && isCurrentTarget(target) && target.targetLanguage === selectedTranslationLanguage();
+}
+
+function renderTranslationDocument() {
+  if (!translationView || !translation) return;
+  const title = document.querySelector("[data-translation-title]");
+  if (title) title.textContent = translation.title || ui("视频文稿");
+  const container = document.querySelector("[data-translation-paragraphs]");
+  if (!container) return;
+  const fragment = document.createDocumentFragment();
+  for (const paragraph of translation.paragraphs || []) {
+    const section = document.createElement("section");
+    section.className = "translation-paragraph";
+    if (translationMode === "bilingual") {
+      section.append(textElement("p", ui("原文"), "original-label"));
+      const original = textElement("p", paragraph.sourceText, "translation-source");
+      original.dir = "auto";
+      section.append(original, textElement("p", ui("译文"), "original-label"));
+    }
+    const translated = textElement("p", paragraph.translatedText, "translation-text");
+    translated.lang = selectedTranslationLanguage();
+    translated.dir = selectedTranslationLanguage() === "ar" ? "rtl" : "auto";
+    section.append(translated);
+    fragment.append(section);
+  }
+  container.replaceChildren(fragment);
+}
+
+function renderTranslationState() {
+  if (!translationView) return;
+  const generating = translationStatus === "generating";
+  const stopping = translationStatus === "stopping";
+  const ready = translationStatus === "ready" && Boolean(translation);
+  const state = document.querySelector("[data-translation-state]");
+  if (state) state.dataset.state = translationStatus;
+  translationView.setAttribute("aria-busy", String(generating || stopping || translationLoading));
+  const message = translationLoading ? "正在读取已保存的翻译…"
+    : stopping ? "正在停止翻译…"
+    : generating ? "正在翻译完整文稿，可继续阅读原文。"
+    : ready ? "翻译完成，原文完整保留。"
+    : translationStopped ? "已停止翻译，可重试。"
+    : translationStatus === "failed" ? "翻译失败，可重试；原文不受影响。"
+    : transcriptComplete ? "选择目标语言后，生成完整文稿翻译。"
+    : "完整转写后，可将原始逐字稿翻译为其他语言。";
+  setUiText(document.querySelector("[data-translation-message]"), message);
+  const error = document.querySelector("[data-translation-error]");
+  if (error) { error.textContent = translationError; error.hidden = !translationError; }
+  if (generateTranslationButton) {
+    generateTranslationButton.disabled = !transcriptComplete || translationLoading || generating || stopping || ready;
+    setUiText(generateTranslationButton, generating ? "正在翻译…" : translationStatus === "failed" || translationStopped ? "重试翻译" : "生成完整翻译");
+  }
+  if (stopTranslationButton) { stopTranslationButton.hidden = !generating && !stopping; stopTranslationButton.disabled = stopping; }
+  const progressPanel = document.querySelector("[data-translation-progress-panel]");
+  if (progressPanel) progressPanel.hidden = !generating && !stopping;
+  const percent = Math.max(0, Math.min(100, Number(translationProgress.percent) || 0));
+  const bar = document.querySelector("[data-translation-progress]");
+  if (bar) { bar.value = percent; bar.setAttribute("aria-label", ui("翻译进度")); }
+  setUiText(document.querySelector("[data-translation-progress-label]"), translationProgress.total
+    ? `翻译进度：${translationProgress.completed}/${translationProgress.total} 段 · ${Math.floor(percent)}%`
+    : `翻译进度：${Math.floor(percent)}%`);
+  const actions = document.querySelector("[data-translation-actions]");
+  const article = document.querySelector("[data-translation-document]");
+  if (actions) actions.hidden = !ready;
+  if (article) article.hidden = !ready;
+  if (translationDownloadButton) translationDownloadButton.disabled = !ready;
+  if (bilingualDownloadButton) bilingualDownloadButton.disabled = !ready;
+  for (const button of document.querySelectorAll("[data-translation-mode]")) button.setAttribute("aria-pressed", String(button.dataset.translationMode === translationMode));
+}
+
+function applyTranslationState(data, target, requestId) {
+  if (!isCurrentTranslation(target, requestId)) return false;
+  if ((target.jobId && data.jobId !== target.jobId) || data.targetLanguage !== target.targetLanguage
+    || !["missing", "generating", "ready", "failed"].includes(data.translationStatus)) throw new Error(ui("未收到当前文稿的翻译状态，请重试。"));
+  if (data.translationStatus === "ready" && (data.translation?.version !== 1 || data.translation.targetLanguage !== target.targetLanguage || !Array.isArray(data.translation.paragraphs))) {
+    throw new Error(ui("未收到当前文稿的完整翻译，请重试。"));
+  }
+  translationStatus = data.translationStatus;
+  translation = data.translationStatus === "ready" ? data.translation : null;
+  translationError = data.translationError || "";
+  translationLoading = false;
+  if (data.translationProgress) translationProgress = data.translationProgress;
+  if (translation) renderTranslationDocument();
+  renderTranslationState();
+  return true;
+}
+
+function scheduleTranslationPoll(target, requestId) {
+  if (!isCurrentTranslation(target, requestId) || translationStatus !== "generating") return;
+  clearTimeout(translationPollTimer);
+  translationPollTimer = setTimeout(() => loadTranslationState(target, requestId), 1200);
+}
+
+async function loadTranslationState(target, requestId) {
+  if (!isCurrentTranslation(target, requestId)) return;
+  const controller = new AbortController();
+  translationGetController = controller;
+  try {
+    const response = await fetch(`/api/translation?${new URLSearchParams(translationPayload(target))}`, { signal: controller.signal });
+    const data = await response.json().catch(() => ({}));
+    if (!isCurrentTranslation(target, requestId)) return;
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    if (!applyTranslationState(data, target, requestId)) return;
+    if (translationStatus === "generating") scheduleTranslationPoll(target, requestId);
+    else {
+      translationRequestId += 1;
+      clearTranslationNetwork();
+    }
+  } catch (error) {
+    if (!isCurrentTranslation(target, requestId) || error.name === "AbortError") return;
+    if (translationPostController) { scheduleTranslationPoll(target, requestId); return; }
+    translationLoading = false;
+    translationStatus = "failed";
+    translationError = error.message;
+    renderTranslationState();
+  } finally {
+    if (translationGetController === controller) translationGetController = null;
+  }
+}
+
+function syncTranslationTarget() {
+  if (!translationView) return;
+  const target = translationTarget();
+  const key = JSON.stringify([target.version, target.jobId, target.url, target.targetLanguage, transcriptComplete]);
+  if (translationTargetKey === key) { renderTranslationState(); return; }
+  resetTranslation();
+  translationTargetKey = key;
+  if (!transcriptComplete || !(target.jobId || target.url)) return;
+  translationLoading = true;
+  renderTranslationState();
+  loadTranslationState(target, translationRequestId);
+}
+
+translationLanguageSelect?.addEventListener("change", () => {
+  try { localStorage.setItem("translation-language", selectedTranslationLanguage()); } catch {}
+  syncTranslationTarget();
+});
+for (const button of document.querySelectorAll("[data-translation-mode]")) button.addEventListener("click", () => {
+  translationMode = button.dataset.translationMode === "bilingual" ? "bilingual" : "translation";
+  renderTranslationState();
+  renderTranslationDocument();
+});
+
+generateTranslationButton?.addEventListener("click", async () => {
+  syncDocumentUrl();
+  if (!transcriptComplete || generateTranslationButton.disabled) return;
+  const target = translationTarget();
+  const requestId = ++translationRequestId;
+  clearTranslationNetwork();
+  translation = null;
+  translationStatus = "generating";
+  translationStopped = false;
+  translationError = "";
+  translationProgress = { completed: 0, total: 0, percent: 0 };
+  const controller = new AbortController();
+  translationPostController = controller;
+  renderTranslationState();
+  scheduleTranslationPoll(target, requestId);
+  try {
+    const response = await fetch("/api/translation", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(translationPayload(target)), signal: controller.signal });
+    const data = await response.json().catch(() => ({}));
+    if (!isCurrentTranslation(target, requestId)) return;
+    if (!response.ok) throw new Error(data.error || data.translationError || `HTTP ${response.status}`);
+    applyTranslationState(data, target, requestId);
+    if (translationStatus === "generating") scheduleTranslationPoll(target, requestId);
+    else { translationRequestId += 1; clearTranslationNetwork(); }
+  } catch (error) {
+    if (!isCurrentTranslation(target, requestId) || error.name === "AbortError") return;
+    translationStatus = "failed";
+    translationError = error.message;
+    translationRequestId += 1;
+    clearTranslationNetwork();
+    renderTranslationState();
+  } finally {
+    if (translationPostController === controller) translationPostController = null;
+  }
+});
+
+stopTranslationButton?.addEventListener("click", async () => {
+  if (translationStatus !== "generating" || stopTranslationButton.disabled) return;
+  const target = translationTarget();
+  const requestId = ++translationRequestId;
+  clearTranslationNetwork();
+  translationStatus = "stopping";
+  renderTranslationState();
+  try {
+    const response = await fetch("/api/translation/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(translationPayload(target)) });
+    const data = await response.json().catch(() => ({}));
+    if (!isCurrentTranslation(target, requestId)) return;
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    // Completion may win the cancellation race; keep that completed document.
+    if (data.translationStatus === "ready") applyTranslationState(data, target, requestId);
+    else { translationStatus = "missing"; translationStopped = true; translationError = ""; renderTranslationState(); }
+  } catch (error) {
+    if (!isCurrentTranslation(target, requestId)) return;
+    translationStatus = "failed";
+    translationError = error.message;
+    renderTranslationState();
+  }
+});
+
+function downloadTranslation(format) {
+  if (!translation || translationStatus !== "ready") return;
+  const params = new URLSearchParams({ ...translationPayload(translationTarget()), format });
+  window.location.href = `/api/download?${params}`;
+}
+translationDownloadButton?.addEventListener("click", () => downloadTranslation("translation"));
+bilingualDownloadButton?.addEventListener("click", () => downloadTranslation("bilingual"));
+renderTranslationState();
+
 function clearStopFallback() {
   if (stopFallbackTimer !== null) progressClock.clearTimeout(stopFallbackTimer);
   stopFallbackTimer = null;
@@ -632,7 +1029,7 @@ function finishStopLocally() {
 stopButton.addEventListener("click", async () => {
   if (stopButton.disabled) return;
   stopButton.disabled = true;
-  stopButton.textContent = "正在停止...";
+  setUiText(stopButton, "正在停止...");
   setStatus("正在停止，请稍候...");
   addLog("已发出停止请求：正在中断下载、转码与识别。");
   // A batch owns one job per video and the prepare stage may not have reported a
@@ -687,7 +1084,7 @@ form.addEventListener("submit", async (event) => {
   updateJobSummary({ completedChunks: 0, totalChunks: 0, status: "preparing" });
   setStatus("正在检测是否为合集...");
   addLog("提交视频链接，开始准备转写任务。");
-  answerOutput.textContent = "转写完成后，可以在这里提问。";
+  setQaPrompt("转写完成后，可以在这里提问。");
 
   try {
     // Step 1: Check if URL is a playlist
@@ -713,7 +1110,7 @@ form.addEventListener("submit", async (event) => {
       batchPanel.hidden = false;
       renderBatchList();
       setBatchProgress(0);
-      batchSummary.textContent = `0/${batchTotalVideos} 个视频`;
+      setUiText(batchSummary, `0/${batchTotalVideos} 个视频`);
       setStatus(`检测到合集：${batchTotalVideos} 个视频，开始处理...`);
       addLog(`检测到合集，共 ${batchTotalVideos} 个视频。`);
 
@@ -839,7 +1236,7 @@ function handleEvent(event) {
     if (progressStages[current.stage]?.[0] !== event.stage) return;
     setEta(event);
     if (current.stage !== previousStage) setStatus(`正在${current.label}，请稍候。`);
-    summaryStatus.textContent = current.label;
+    setUiText(summaryStatus, current.label);
     if (event.stage === "transcribe" && current.total) {
       updateJobSummary({ completedChunks: current.completed, totalChunks: current.total, status: current.label });
     }
@@ -910,7 +1307,7 @@ function handleEvent(event) {
     flushChunkNotify();
     notifyDesktop("合集进度", event.message || "一个视频已完成。");
     completeDocument(event);
-    answerOutput.textContent = "现在可以基于这份文稿提问。";
+    setQaPrompt("现在可以基于这份文稿提问。");
     setStatus(readingStatus === "failed" ? "转写完成 · 主题整理待重试" : event.message);
     addLog(event.message);
     return;
@@ -994,7 +1391,7 @@ function handleEvent(event) {
   }
 
   if (event.progress !== undefined && !staleStage) {
-    summaryStatus.textContent = overallProgress.get().label;
+    setUiText(summaryStatus, overallProgress.get().label);
   }
 
   if (event.type === "done") {
@@ -1005,7 +1402,7 @@ function handleEvent(event) {
     addLog("全部视频分段已完成。", "success");
     flushChunkNotify();
     notifyDesktop("转写完成", event.title ? `《${event.title}》已全部转写完毕。` : "全部视频分段已完成。");
-    answerOutput.textContent = "现在可以基于这份文稿提问。";
+    setQaPrompt("现在可以基于这份文稿提问。");
     completeDocument(event);
     loadJobStatus({ summaryOnly: true }).catch(() => {});
   }
@@ -1023,14 +1420,14 @@ function setBusy(isBusy) {
   submitButton.disabled = isBusy;
   urlInput.disabled = isBusy;
   checkStatusButton.disabled = isBusy;
-  submitButton.textContent = queueSupported ? "加入任务队列" : isBusy ? "处理中..." : "提取并转写";
+  setUiText(submitButton, queueSupported ? "加入任务队列" : isBusy ? "处理中..." : "提取并转写");
   stopButton.hidden = !isBusy;
   stopButton.disabled = false;
-  stopButton.textContent = "停止处理";
+  setUiText(stopButton, "停止处理");
 }
 
 function setStatus(message) {
-  statusText.textContent = message;
+  setUiText(statusText, message);
 }
 
 function setProgress(value) {
@@ -1067,9 +1464,9 @@ function renderBatchProgress(current = 0) {
   const failed = batchVideos.filter(video => video.state === "error").length;
   batchCompletedVideos = batchVideos.filter(video => ["done", "error"].includes(video.state)).length;
   const fraction = batchVideos[batchVideoIndex]?.state === "processing" ? current / 100 : 0;
-  batchSummary.textContent = `${batchCompletedVideos}/${batchTotalVideos} 个已处理 · ${failed} 个失败`;
+  setUiText(batchSummary, `${batchCompletedVideos}/${batchTotalVideos} 个已处理 · ${failed} 个失败`);
   const ended = batchFinished && batchCompletedVideos === batchTotalVideos;
-  document.querySelector("[data-batch-label]").textContent = batchFinished ? "已处理 · 已结束" : "已处理 · 估算";
+  setUiText(document.querySelector("[data-batch-label]"), batchFinished ? "已处理 · 已结束" : "已处理 · 估算");
   batchProgressBar.parentElement.setAttribute("aria-label", batchFinished ? "合集已处理进度" : "合集已处理进度 · 估算");
   const value = batchTotalVideos ? Math.floor((batchCompletedVideos + fraction) / batchTotalVideos * 100) : 0;
   if (batchFinished) {
@@ -1106,7 +1503,7 @@ function renderBatchList() {
 
     const statusSpan = document.createElement("span");
     statusSpan.className = "bv-status";
-    statusSpan.textContent = video.state === "waiting" ? "等待中" : video.state === "processing" ? "处理中" : video.state === "done" ? "已完成" : "失败";
+    setUiText(statusSpan, video.state === "waiting" ? "等待中" : video.state === "processing" ? "处理中" : video.state === "done" ? "已完成" : "失败");
 
     li.append(indexSpan, titleSpan, statusSpan);
     batchList.appendChild(li);
@@ -1130,7 +1527,7 @@ function updateBatchVideo(index, updates) {
   }
   const statusEl = item.querySelector(".bv-status");
   if (statusEl) {
-    statusEl.textContent = video.state === "waiting" ? "等待中" : video.state === "processing" ? "处理中" : video.state === "done" ? "已完成" : "失败";
+    setUiText(statusEl, video.state === "waiting" ? "等待中" : video.state === "processing" ? "处理中" : video.state === "done" ? "已完成" : "失败");
   }
 }
 
@@ -1148,7 +1545,7 @@ function addLog(message, kind = "") {
     minute: "2-digit",
     second: "2-digit"
   });
-  item.textContent = `${time} ${message}`;
+  setUiText(item, `${time} ${message}`);
   if (kind) {
     item.dataset.kind = kind;
   }
@@ -1219,8 +1616,15 @@ qaForm.addEventListener("submit", async (event) => {
 
   const target = documentTarget();
   const requestId = ++qaRequestId;
+  const request = new AbortController();
+  qaRequest?.abort();
+  qaRequest = request;
+  qaHasQuestion = true;
   setAskBusy(true);
-  answerOutput.textContent = "正在根据文稿生成回答...";
+  clearAnswerRender();
+  delete answerOutput.dataset.format;
+  setUiText(answerOutput, "正在根据文稿生成回答...");
+  let partialAnswer = "";
 
   try {
     const response = await fetch("/api/ask", {
@@ -1231,9 +1635,41 @@ qaForm.addEventListener("submit", async (event) => {
       body: JSON.stringify({
         question,
         url,
-        jobId: activeJobId
-      })
+        jobId: activeJobId,
+        stream: true
+      }),
+      signal: request.signal
     });
+
+    if (response.ok && response.headers.get("content-type")?.includes("application/x-ndjson")) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "", answer = "", completed = false;
+      const dispatch = line => {
+        if (!line.trim() || !isCurrentTarget(target) || requestId !== qaRequestId) return;
+        const event = JSON.parse(line);
+        if (event.type === "error") throw new Error(event.error || "问答连接中断，请重试。");
+        if (event.type === "answer-delta") { answer += event.text || ""; partialAnswer = answer; renderAnswerMarkdown(answer); }
+        if (event.type === "answer-done") {
+          completed = true;
+          renderAnswerMarkdown(event.answer || answer, true);
+          if (event.jobId && (!target.jobId || event.jobId === target.jobId)) activeJobId = event.jobId;
+        }
+      };
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n"); buffer = lines.pop() || "";
+          for (const line of lines) dispatch(line);
+        }
+        buffer += decoder.decode();
+        dispatch(buffer);
+        if (!completed && isCurrentTarget(target) && requestId === qaRequestId) throw new Error("问答连接中断，回答尚未完成，请重试。");
+      } finally { await reader.cancel().catch(() => {}); }
+      return;
+    }
 
     const data = await response.json().catch(() => ({}));
     if (!isCurrentTarget(target) || requestId !== qaRequestId) return;
@@ -1244,10 +1680,21 @@ qaForm.addEventListener("submit", async (event) => {
     if (data.jobId && (!target.jobId || data.jobId === target.jobId)) {
       activeJobId = data.jobId;
     }
-    answerOutput.textContent = data.answer || "没有生成回答。";
+    renderAnswerMarkdown(data.answer || ui("没有生成回答。"), true);
   } catch (error) {
-    if (isCurrentTarget(target) && requestId === qaRequestId) answerOutput.textContent = `提问失败：${error.message}`;
+    if (isCurrentTarget(target) && requestId === qaRequestId) {
+      const message = ui(`提问失败：${error.message}`);
+      if (partialAnswer) {
+        renderAnswerMarkdown(partialAnswer, true);
+        answerOutput.append(textElement("p", message, "answer-error"));
+      } else {
+        clearAnswerRender();
+        delete answerOutput.dataset.format;
+        answerOutput.textContent = message;
+      }
+    }
   } finally {
+    if (qaRequest === request) qaRequest = null;
     if (isCurrentTarget(target) && requestId === qaRequestId) setAskBusy(false);
   }
 });
@@ -1298,6 +1745,7 @@ async function loadJobStatus({ summaryOnly = false, quiet = false } = {}) {
     // Never substitute transcriptPreview (which may be truncated to 2,000 chars).
     transcriptComplete = Boolean(transcriptOutput.value.trim()) && (data.status === "complete"
       || (data.completedChunks > 0 && data.completedChunks >= (data.totalChunks || 1)));
+    syncTranslationTarget();
     if (!pendingReadingRequest) applyReadingState(data);
     else renderReadingState();
     if (followReading) {
@@ -1307,7 +1755,7 @@ async function loadJobStatus({ summaryOnly = false, quiet = false } = {}) {
       pollReadingProgress(documentTarget(), followId, { followResult: true });
     }
     if (!quiet) selectTranscriptView("reading");
-    if (transcriptComplete) answerOutput.textContent = "现在可以基于这份文稿提问。";
+    if (transcriptComplete) setQaPrompt("现在可以基于这份文稿提问。");
 
     const next = data.nextResumeChunkHuman ? `下次从第 ${data.nextResumeChunkHuman} 段继续` : "没有待处理片段";
     setStatus(followReading ? "原文已保存，正在同步主题整理进度。" : `本地进度：${data.completedChunks}/${data.totalChunks || 0} 段，${next}。`);
@@ -1322,24 +1770,24 @@ async function enqueueVideo() {
   if (!url || queueSubmitting) return;
   queueSubmitting = true;
   submitButton.disabled = true;
-  submitButton.textContent = "正在获取视频标题…";
-  queueFeedback.textContent = "正在解析视频标题，现有队列会继续处理。";
+  setUiText(submitButton, "正在获取视频标题…");
+  setUiText(queueFeedback, "正在解析视频标题，现有队列会继续处理。");
   try {
     const response = await fetch("/api/queue", { method: "POST",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "添加任务失败。");
-    queueFeedback.textContent = data.tasks.length === 1
+    setUiText(queueFeedback, data.tasks.length === 1
       ? `${data.duplicates ? "已在队列中" : "已加入队列"}：${data.tasks[0].title}`
-      : `已解析 ${data.tasks.length} 个视频并加入队列${data.duplicates ? `，其中 ${data.duplicates} 个已存在` : ""}。`;
+      : `已解析 ${data.tasks.length} 个视频并加入队列${data.duplicates ? `，其中 ${data.duplicates} 个已存在` : ""}。`);
     if (!selectedQueueTask && data.tasks[0]) selectedQueueTask = data.tasks[0].id;
     await refreshTaskQueue();
   } catch (error) {
-    queueFeedback.textContent = `添加失败：${error.message}`;
+    setUiText(queueFeedback, `添加失败：${error.message}`);
   } finally {
     queueSubmitting = false;
     submitButton.disabled = false;
-    submitButton.textContent = "加入任务队列";
+    setUiText(submitButton, "加入任务队列");
   }
 }
 
@@ -1353,9 +1801,11 @@ async function refreshTaskQueue(initial = false) {
     if (!Array.isArray(data.tasks)) throw new Error("队列格式错误");
     queueSupported = true;
     queuePanel.hidden = false;
-    if (!queueSubmitting) submitButton.textContent = "加入任务队列";
+    if (!queueSubmitting) setUiText(submitButton, "加入任务队列");
+    const historyChanged = JSON.stringify(queueTasks.map(task => [task.id, task.state])) !== JSON.stringify(data.tasks.map(task => [task.id, task.state]));
     queueTasks = data.tasks;
     renderTaskQueue();
+    if (historyChanged) document.dispatchEvent(new Event("history:refresh"));
     const selected = queueTasks.find(task => task.id === selectedQueueTask);
     if (selected && selected.url === urlInput.value.trim()) {
       const heading = document.querySelector("[data-current-task]");
@@ -1370,7 +1820,7 @@ async function refreshTaskQueue(initial = false) {
   } catch {
     // Older packaged servers retain the single-task UI. Once the queue is
     // supported, a temporary connection failure never changes submission mode.
-    if (queueSupported) queueFeedback.textContent = "队列连接暂时中断，正在重试；后台任务会继续。";
+    if (queueSupported) setUiText(queueFeedback, "队列连接暂时中断，正在重试；后台任务会继续。");
   } finally {
     if (initial) queueInitialized = true;
     queueRefreshing = false;
@@ -1387,7 +1837,7 @@ function renderTaskQueue() {
   document.querySelector("[data-queue-empty]").hidden = queueTasks.length > 0;
   const waiting = queueTasks.filter(task => ["queued", "resolving"].includes(task.state)).length;
   const running = queueTasks.filter(task => task.state === "running").length;
-  document.querySelector("[data-queue-summary]").textContent = `${running} 个处理中 · ${waiting} 个等待 · ${queueTasks.filter(task => task.state === "complete").length} 个已完成`;
+  setUiText(document.querySelector("[data-queue-summary]"), `${running} 个处理中 · ${waiting} 个等待 · ${queueTasks.filter(task => task.state === "complete").length} 个已完成`);
   const rows = queueTasks.map(task => {
     const row = document.createElement("li");
     row.className = "task-queue-item";
@@ -1403,7 +1853,7 @@ function renderTaskQueue() {
         link.href = videoUrl.href;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        link.title = "打开原视频";
+        link.title = ui("打开原视频");
         link.textContent = task.title;
         name.replaceChildren(link);
       }
@@ -1411,8 +1861,8 @@ function renderTaskQueue() {
     content.append(name);
     const state = document.createElement("p");
     const progress = task.progress;
-    const counts = progress?.total ? ` · ${progress.completed}/${progress.total} ${progress.stage === "reading" ? "批" : "段"}` : "";
-    state.textContent = `${labels[task.state] || task.state}${counts}${task.error ? ` · ${task.error}` : ""}`;
+    const counts = progress?.total ? ` · ${progress.completed}/${progress.total} ${progress.stage === "reading" ? (interfaceLanguage === "en" ? "batches" : "批") : (interfaceLanguage === "en" ? "segments" : "段")}` : "";
+    state.textContent = `${ui(labels[task.state] || task.state)}${counts}${task.error ? ` · ${task.error}` : ""}`;
     content.append(state);
     row.append(content);
     const actions = document.createElement("div");
@@ -1421,7 +1871,7 @@ function renderTaskQueue() {
       const element = document.createElement("button");
       element.type = "button";
       element.className = "secondary-button";
-      element.textContent = label;
+      element.textContent = ui(label);
       element.addEventListener("click", action);
       actions.append(element);
     };
@@ -1438,6 +1888,7 @@ function renderTaskQueue() {
     return row;
   });
   queueList.replaceChildren(...rows);
+  for (const [element] of uiTextSources) if (!element.isConnected) uiTextSources.delete(element);
 }
 
 async function queueTaskAction(task, action) {
@@ -1446,30 +1897,61 @@ async function queueTaskAction(task, action) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "操作失败。");
     await refreshTaskQueue();
-  } catch (error) { queueFeedback.textContent = error.message; }
+  } catch (error) { setUiText(queueFeedback, error.message); }
 }
 
 function updateJobSummary(data) {
   const total = Number(data.totalChunks || 0);
   const completed = Number(data.completedChunks || 0);
   summaryCompleted.textContent = `${completed}/${total}`;
-  summaryStatus.textContent = data.status || "等待";
+  setUiText(summaryStatus, data.status || "等待");
 
   if (data.nextResumeChunkHuman) {
-    summaryNext.textContent = `第 ${data.nextResumeChunkHuman} 段`;
+    setUiText(summaryNext, `第 ${data.nextResumeChunkHuman} 段`);
   } else if (total > 0 && completed >= total) {
-    summaryNext.textContent = "已完成";
+    setUiText(summaryNext, "已完成");
   } else if (data.currentChunkHuman) {
-    summaryNext.textContent = `正在第 ${data.currentChunkHuman} 段`;
+    setUiText(summaryNext, `正在第 ${data.currentChunkHuman} 段`);
   } else {
-    summaryNext.textContent = "尚未开始";
+    setUiText(summaryNext, "尚未开始");
+  }
+}
+
+// Background job/queue updates own the prompt only until the first question.
+// Loading, completed, and failed answers belong to the current document's Q&A.
+function clearAnswerRender() {
+  if (answerRenderFrame !== null) cancelAnimationFrame(answerRenderFrame);
+  answerRenderFrame = null;
+  pendingAnswerMarkdown = "";
+}
+
+function renderAnswerMarkdown(source, immediate = false) {
+  pendingAnswerMarkdown = source;
+  uiTextSources.delete(answerOutput);
+  const draw = () => {
+    answerRenderFrame = null;
+    answerOutput.dataset.format = "markdown";
+    if (window.AnswerMarkdown) answerOutput.innerHTML = window.AnswerMarkdown.render(pendingAnswerMarkdown);
+    else answerOutput.textContent = pendingAnswerMarkdown;
+  };
+  if (immediate) {
+    if (answerRenderFrame !== null) cancelAnimationFrame(answerRenderFrame);
+    draw();
+  } else if (answerRenderFrame === null) answerRenderFrame = requestAnimationFrame(draw);
+}
+
+function setQaPrompt(message) {
+  if (!qaHasQuestion) {
+    clearAnswerRender();
+    delete answerOutput.dataset.format;
+    setUiText(answerOutput, message);
   }
 }
 
 function setAskBusy(isBusy) {
   askButton.disabled = isBusy;
   questionInput.disabled = isBusy;
-  askButton.textContent = isBusy ? "思考中..." : "提问";
+  setUiText(askButton, isBusy ? "思考中..." : "提问");
 }
 
 function downloadDocument(format) {
@@ -1486,3 +1968,21 @@ function downloadDocument(format) {
 
 downloadButton.addEventListener("click", () => downloadDocument("raw"));
 readingDownloadButton.addEventListener("click", () => downloadDocument("reading"));
+
+// History entries reuse the current reader, translation, and Q&A workspace.
+document.addEventListener("history:open", async event => {
+  const record = event.detail;
+  if (!record || !/^[a-f0-9]{16}$/i.test(record.jobId || "")) return;
+  selectedQueueTask = queueTasks.find(task => task.jobId === record.jobId)?.id || "";
+  urlInput.value = record.sourceUrl || "";
+  syncDocumentUrl();
+  activeJobId = record.jobId;
+  const target = documentTarget();
+  try {
+    await loadJobStatus();
+    if (!isCurrentTarget(target)) return;
+    const heading = document.querySelector("[data-current-task]");
+    heading.textContent = record.title; heading.hidden = false;
+    document.querySelector(".transcript-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (error) { if (isCurrentTarget(target)) setUiText(queueFeedback, error.message); }
+});

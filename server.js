@@ -2,11 +2,17 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { AsyncLocalStorage } = require("node:async_hooks");
+const { isIP } = require("node:net");
 const { Readable, Writable } = require("node:stream");
 const { finished } = require("node:stream/promises");
 const { TaskQueue } = require("./lib/task-queue");
+const { videoRecords, fileRecords, appendDownload, historyView } = require("./lib/download-history");
+const { requestChat } = require("./lib/chat-client");
 const { spawn } = require("child_process");
-const { createReadingDocument, getTranscriptHash, toReadingMarkdown } = require("./lib/transcript-reading");
+const { createReadingDocument, getTranscriptHash, toReadingMarkdown, splitTranscript } = require("./lib/transcript-reading");
+const { TRANSLATION_LANGUAGES, normalizeTargetLanguage, createTranslationDocument,
+  toTranslationMarkdown } = require("./lib/transcript-translation");
 const { createYtDlpProgress, createFfmpegProgress, countProgress } = require("./lib/process-progress");
 const {
   resolveBinary,
@@ -39,6 +45,8 @@ const MEDIA_TAIL_MIN_PACKETS = 3;
 const activeJobRuns = new Set();
 const activeChildProcesses = new Set();
 const activeReadingRuns = new Map();
+const activeTranslationRuns = new Map();
+const activeQaRuns = new Set();
 const activeJobControls = new Map();
 let shuttingDown = false;
 
@@ -52,15 +60,62 @@ const API_BASE_URL = String(
   process.env.DASHSCOPE_BASE_URL || "https://dashscope.aliyuncs.com/compatible-mode/v1"
 ).replace(/\/+$/, "");
 
-const YTDLP_EXTRA_ARGS = applyCookiePolicy(parseShellArgs(process.env.YTDLP_EXTRA_ARGS || ""));
+const SERVER_MODE = process.env.APP_MODE === "server";
+const workspace = new AsyncLocalStorage();
+const PUBLIC_URL = process.env.PUBLIC_URL ? new URL(process.env.PUBLIC_URL) : null;
+if (SERVER_MODE && PUBLIC_URL && (PUBLIC_URL.protocol !== "https:" || PUBLIC_URL.pathname !== "/" || PUBLIC_URL.search || PUBLIC_URL.hash || PUBLIC_URL.username || PUBLIC_URL.password)) {
+  throw new Error("PUBLIC_URL 必须是 HTTPS 网站根地址，例如 https://video.example.com");
+}
+const limits = {
+  dailyTasks: boundedDownloadSetting(process.env.DAILY_TASK_LIMIT, 20, 1, 1000),
+  pendingTasks: boundedDownloadSetting(process.env.PENDING_TASK_LIMIT, 10, 1, 100),
+  dailyAi: boundedDownloadSetting(process.env.DAILY_AI_LIMIT, 100, 1, 10000),
+  playlist: boundedDownloadSetting(process.env.PLAYLIST_LIMIT, 20, 1, 100),
+  maxDuration: boundedDownloadSetting(process.env.MAX_VIDEO_SECONDS, 7200, 60, 86400)
+};
+const accounts = SERVER_MODE ? new (require("./lib/accounts").Accounts)(path.join(DATA_DIR, "server"), {
+  secureCookies: Boolean(PUBLIC_URL), maxUsers: boundedDownloadSetting(process.env.MAX_USERS, 100, 1, 10000)
+}) : null;
+const enqueueing = new Set();
+let reservedAiRequests = 0;
+function currentUserId() { return SERVER_MODE ? workspace.getStore()?.id || "" : ""; }
+function scopedJobsRoot() {
+  if (!SERVER_MODE) return JOBS_ROOT;
+  const id = currentUserId();
+  if (!id) throw new Error("缺少用户工作区。");
+  return path.join(JOBS_ROOT, "users", id);
+}
+function ownTasks() { return taskQueue.list().filter(task => !SERVER_MODE || task.userId === currentUserId()); }
+function assertVideoUrl(value) {
+  if (!SERVER_MODE) return;
+  let url;
+  try { url = new URL(value); } catch { throw Object.assign(new Error("请输入有效的视频链接。"), { statusCode: 400 }); }
+  const roots = ["bilibili.com", "b23.tv", "youtube.com", "youtu.be", "douyin.com", "tiktok.com", "xiaohongshu.com", "xhslink.com", "twitter.com", "x.com"];
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+      (url.port && !["80", "443"].includes(url.port)) ||
+      !roots.some(root => url.hostname === root || url.hostname.endsWith("." + root))) {
+    throw Object.assign(new Error("服务版仅支持 B 站、YouTube、抖音、TikTok、小红书和 X 的公开视频链接。"), { statusCode: 400 });
+  }
+}
+
+const YTDLP_EXTRA_ARGS = applyCookiePolicy(parseShellArgs(process.env.YTDLP_EXTRA_ARGS || "")).filter((arg, index, args) => {
+  if (!SERVER_MODE) return true;
+  const cookieFlag = value => /^(--cookies(?:-from-browser)?)(?:=|$)/.test(value);
+  return !cookieFlag(arg) && !(index > 0 && /^(--cookies|--cookies-from-browser)$/.test(args[index - 1]));
+});
 const YTDLP_MAX_HEIGHT = boundedDownloadSetting(process.env.YTDLP_MAX_HEIGHT, 480, 144, 2160);
 const YTDLP_CONCURRENT_FRAGMENTS = boundedDownloadSetting(process.env.YTDLP_CONCURRENT_FRAGMENTS, 4, 1, 16);
 fs.mkdirSync(JOBS_ROOT, { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const taskQueue = new TaskQueue({
-  filePath: path.join(DATA_DIR, "task-queue.json"),
+  filePath: path.join(DATA_DIR, SERVER_MODE ? "server-task-queue.json" : "task-queue.json"),
   resolveTitle: async (url, signal) => (await fetchVideoInfo(url, signal)).title,
-  run: runQueuedTranscription
+  run: (task, onEvent, signal) => {
+    if (!SERVER_MODE) return runQueuedTranscription(task, onEvent, signal);
+    const user = accounts.get(task.userId);
+    if (!user || user.disabled) throw new Error("账号不可用，任务已停止。");
+    return workspace.run(user, () => runQueuedTranscription(task, onEvent, signal));
+  }
 });
 const PORT = Number(process.env.PORT || 3000);
 
@@ -83,7 +138,7 @@ function getPlatformArgs(platform) {
   // Cookie source differs per distribution channel: a browser cookie jar in
   // dev/direct builds, a user-exported cookies.txt (or nothing) under the
   // App Sandbox. See lib/runtime.js.
-  const cookieArgs = getCookieArgs();
+  const cookieArgs = SERVER_MODE ? [] : getCookieArgs();
   switch (platform) {
     case "bilibili":
       return [
@@ -102,9 +157,58 @@ function getPlatformArgs(platform) {
   }
 }
 
-const server = http.createServer(async (req, res) => {
+const server = http.createServer((req, res) => workspace.run(null, () => handleRequest(req, res)));
+
+async function handleRequest(req, res) {
   try {
-    const url = new URL(req.url, `http://${req.headers.host}`);
+    const url = new URL(req.url, "http://localhost");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "same-origin");
+    res.setHeader("X-Frame-Options", "DENY");
+    if (SERVER_MODE) {
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+      if (url.pathname === "/healthz" && req.method === "GET") return sendJson(res, 200, { status: "ok" });
+      const expectedOrigin = PUBLIC_URL?.origin || `http://${req.headers.host}`;
+      if (url.pathname.startsWith("/api/") && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+        if (req.headers["sec-fetch-site"] === "cross-site" || (req.headers.origin && req.headers.origin !== expectedOrigin)) {
+          return sendJson(res, 403, { error: "请从本站页面操作。" });
+        }
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] || "") &&
+            !( /^\/api\/queue\/[\w-]+\/(cancel|retry)$/.test(url.pathname) && !req.headers["transfer-encoding"] && !Number(req.headers["content-length"]) )) return sendJson(res, 415, { error: "请使用 JSON 请求。" });
+        if (Number(req.headers["content-length"]) > 64 * 1024) return sendJson(res, 413, { error: "请求内容不能超过 64KB。" });
+        req.parsedBody = await readJson(req);
+        if (!req.parsedBody || typeof req.parsedBody !== "object" || Array.isArray(req.parsedBody)) return sendJson(res, 400, { error: "请求必须是 JSON 对象。" });
+      }
+      const user = accounts.authenticate(req);
+      if (url.pathname.startsWith("/api/auth/")) return await handleAuth(req, res, url, user);
+      if (url.pathname === "/login" && req.method === "GET") {
+        if (user) { res.writeHead(302, { Location: "/" }); return res.end(); }
+        return serveFile(res, path.join(STATIC_DIR, "login.html"), "text/html; charset=utf-8");
+      }
+      if (["/", "/index.html"].includes(url.pathname) && !user) { res.writeHead(302, { Location: "/login" }); return res.end(); }
+      if (url.pathname.startsWith("/api/")) {
+        if (!user) return sendJson(res, 401, { error: "请先登录。" });
+        workspace.enterWith(user);
+        accounts.rate(`api:${user.id}`, 240, 60000);
+        if (url.pathname.startsWith("/api/admin/")) return await handleAdmin(req, res, url, user);
+        if (url.pathname.startsWith("/api/quittr/")) return sendJson(res, 404, { error: "Not Found" });
+        if (["/api/transcribe", "/api/transcribe-batch"].includes(url.pathname)) return sendJson(res, 409, { error: "请使用任务队列提交视频。", endpoint: "/api/queue" });
+        if (req.method === "POST" && ["/api/ask", "/api/reading", "/api/translation"].includes(url.pathname)) {
+          accounts.rate(`ai:${user.id}`, 20, 60000);
+          if (reservedAiRequests >= 4) {
+            return sendJson(res, 429, { error: "服务器正在处理其他 AI 请求，请稍后重试。" });
+          }
+          accounts.consume(user.id, "ai", 1, limits.dailyAi);
+          reservedAiRequests++;
+          req.aiReserved = true;
+        }
+      }
+    }
+    if (!SERVER_MODE && url.pathname === "/api/auth/session" && req.method === "GET") return sendJson(res, 200, { serverMode: false });
+    if (req.method === "GET" && ["/account.js", "/login.js", "/history-calendar.js", "/history.js"].includes(url.pathname)) {
+      return serveFile(res, path.join(STATIC_DIR, url.pathname.slice(1)), "application/javascript; charset=utf-8");
+    }
 
     if (req.method === "OPTIONS") {
       setCorsHeaders(res);
@@ -121,6 +225,14 @@ const server = http.createServer(async (req, res) => {
       return serveFile(res, path.join(STATIC_DIR, "app.js"), "application/javascript; charset=utf-8");
     }
 
+    if (req.method === "GET" && url.pathname === "/answer-markdown.js") {
+      return serveFile(res, path.join(STATIC_DIR, "answer-markdown.js"), "application/javascript; charset=utf-8");
+    }
+
+    if (req.method === "GET" && url.pathname === "/vendor/markdown-it.js") {
+      return serveFile(res, require.resolve("markdown-it/browser"), "application/javascript; charset=utf-8");
+    }
+
     if (req.method === "GET" && url.pathname === "/styles.css") {
       return serveFile(res, path.join(STATIC_DIR, "styles.css"), "text/css; charset=utf-8");
     }
@@ -129,8 +241,14 @@ const server = http.createServer(async (req, res) => {
       return await handleTranscribe(req, res);
     }
 
+    if (url.pathname === "/api/history" && req.method === "GET") {
+      const kind = url.searchParams.get("kind") || "videos";
+      if (!["videos", "files"].includes(kind)) return sendJson(res, 400, { error: "无效的记录类型。" });
+      const records = kind === "videos" ? videoRecords(scopedJobsRoot(), ownTasks()) : fileRecords(downloadHistoryPath());
+      return sendJson(res, 200, { kind, ...historyView(records, url.searchParams) });
+    }
     if (url.pathname === "/api/queue" && req.method === "GET") {
-      return sendJson(res, 200, { tasks: taskQueue.list() });
+      return sendJson(res, 200, { tasks: ownTasks() });
     }
     if (url.pathname === "/api/queue" && req.method === "POST") {
       return await handleEnqueue(req, res);
@@ -138,10 +256,17 @@ const server = http.createServer(async (req, res) => {
     const queueAction = /^\/api\/queue\/([\w-]+)\/(cancel|retry)$/.exec(url.pathname);
     if (req.method === "POST" && queueAction) {
       try {
+        if (SERVER_MODE && !ownTasks().some(task => task.id === queueAction[1])) return sendJson(res, 404, { error: "任务不存在。" });
+        if (SERVER_MODE && queueAction[2] === "retry") {
+          const task = ownTasks().find(task => task.id === queueAction[1]);
+          if (!["failed", "cancelled"].includes(task.state)) return sendJson(res, 409, { error: "该任务无需重试。" });
+          assertQueueCapacity(1);
+          accounts.consume(currentUserId(), "tasks", 1, limits.dailyTasks);
+        }
         const task = queueAction[2] === "cancel" ? taskQueue.cancel(queueAction[1]) : taskQueue.retry(queueAction[1]);
         return sendJson(res, 200, { task });
       } catch (error) {
-        return sendJson(res, 400, { error: getErrorMessage(error) });
+        return sendJson(res, error.statusCode || 400, { error: getErrorMessage(error) });
       }
     }
 
@@ -163,6 +288,13 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "POST" && url.pathname === "/api/reading") {
       return await handleReading(req, res);
+    }
+
+    if (url.pathname === "/api/translation" && ["GET", "POST"].includes(req.method)) {
+      return await handleTranslation(req, res, url);
+    }
+    if (url.pathname === "/api/translation/cancel" && req.method === "POST") {
+      return await handleTranslationCancel(req, res);
     }
 
     if (req.method === "GET" && url.pathname === "/api/config") {
@@ -187,13 +319,104 @@ const server = http.createServer(async (req, res) => {
 
     sendJson(res, 404, { error: "Not Found" });
   } catch (error) {
-    sendJson(res, 500, { error: getErrorMessage(error) });
+    sendJson(res, error.statusCode || 500, { error: getErrorMessage(error) });
+  } finally {
+    if (req.aiReserved) reservedAiRequests--;
   }
-});
+}
+
+if (SERVER_MODE) {
+  server.requestTimeout = 30000;
+  server.headersTimeout = 15000;
+  server.keepAliveTimeout = 5000;
+  server.maxConnections = 256;
+}
+
+function clientAddress(req) {
+  const remote = req.socket.remoteAddress || "unknown";
+  if (process.env.TRUST_PROXY === "1" && ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(remote)) {
+    const candidate = String(req.headers["x-forwarded-for"] || "").split(",").at(-1).trim();
+    if (isIP(candidate)) return candidate;
+  }
+  return remote;
+}
+
+async function handleAuth(req, res, url, user) {
+  const endpoint = url.pathname;
+  if (req.method === "GET" && endpoint === "/api/auth/session") {
+    return sendJson(res, 200, { serverMode: SERVER_MODE, user: accounts.publicUser(user),
+      setupRequired: accounts.setupRequired(), registrationOpen: accounts.registrationOpen(),
+      limits, usage: user ? accounts.usage(user.id) : null });
+  }
+  if (req.method !== "POST") return sendJson(res, 404, { error: "Not Found" });
+  const body = await readJson(req);
+  if (["/api/auth/register", "/api/auth/login"].includes(endpoint)) {
+    accounts.rate(`auth:${clientAddress(req)}`, 30);
+    accounts.rate(`email:${String(body.email || "").trim().toLowerCase().slice(0, 254)}`, 10);
+    const account = endpoint.endsWith("register") ? await accounts.register(body) : await accounts.login(body);
+    accounts.session(req, res, account);
+    return sendJson(res, 200, { user: accounts.publicUser(account) });
+  }
+  if (!user) return sendJson(res, 401, { error: "请先登录。" });
+  if (endpoint === "/api/auth/logout") {
+    accounts.logout(req, res);
+    return sendJson(res, 200, { ok: true });
+  }
+  if (endpoint === "/api/auth/password") {
+    accounts.rate(`password:${user.id}`, 5);
+    await accounts.changePassword(user, body);
+    accounts.logout(req, res);
+    return sendJson(res, 200, { ok: true, message: "密码已修改，所有设备已退出，请重新登录。" });
+  }
+  return sendJson(res, 404, { error: "Not Found" });
+}
+
+async function handleAdmin(req, res, url, user) {
+  if (user.role !== "admin") return sendJson(res, 403, { error: "需要管理员权限。" });
+  if (url.pathname === "/api/admin/overview" && req.method === "GET") {
+    const tasks = taskQueue.list();
+    const disk = fs.statfsSync(APP_DATA_DIR);
+    return sendJson(res, 200, {
+      registrationOpen: accounts.registrationOpen(), limits, uptimeSeconds: Math.floor(process.uptime()),
+      diskAvailableBytes: Number(disk.bavail) * Number(disk.bsize),
+      dependencies: binaryReport().map(({ name, ok }) => ({ name, ok })),
+      configured: { asr: isConfiguredApiKey(ASR_API_KEY), chat: isConfiguredApiKey(process.env.DASHSCOPE_API_KEY) },
+      queue: { running: tasks.filter(task => ["running", "resolving"].includes(task.state)).length,
+        pending: tasks.filter(task => task.state === "queued").length, failed: tasks.filter(task => task.state === "failed").length },
+      users: accounts.list().map(account => ({ ...account, usage: accounts.usage(account.id),
+        tasks: tasks.filter(task => task.userId === account.id).length }))
+    });
+  }
+  if (url.pathname === "/api/admin/registration" && req.method === "POST") {
+    const body = await readJson(req);
+    if (typeof body.open !== "boolean") return sendJson(res, 400, { error: "open 必须为布尔值。" });
+    accounts.setRegistration(body.open);
+    return sendJson(res, 200, { registrationOpen: accounts.registrationOpen() });
+  }
+  const match = /^\/api\/admin\/users\/([\w-]+)$/.exec(url.pathname);
+  if (match && req.method === "POST") {
+    const body = await readJson(req);
+    if (typeof body.disabled !== "boolean") return sendJson(res, 400, { error: "disabled 必须为布尔值。" });
+    accounts.setDisabled(user, match[1], body.disabled);
+    if (body.disabled) {
+      for (const controller of activeQaRuns) if (controller.userId === match[1]) controller.abort(new Error("账号已停用。"));
+      for (const task of taskQueue.list().filter(task => task.userId === match[1])) {
+        if (["running", "resolving", "queued"].includes(task.state)) taskQueue.cancel(task.id);
+        stopJobRun(task.jobId, "管理员已停用账号。");
+        for (const [key, run] of activeTranslationRuns) if (key.startsWith(`${task.jobId}:`)) run.controller.abort(new Error("账号已停用。"));
+      }
+    }
+    return sendJson(res, 200, { ok: true });
+  }
+  return sendJson(res, 404, { error: "Not Found" });
+}
 
 let activeServer = null;
 
 function startServer(port = PORT, host = process.env.HOST || "127.0.0.1") {
+  if (!SERVER_MODE && !["127.0.0.1", "localhost", "::1"].includes(host)) {
+    return Promise.reject(new Error("对外监听必须设置 APP_MODE=server，以启用账号与数据隔离。"));
+  }
   if (activeServer) {
     return Promise.resolve(buildServerInfo(activeServer, host));
   }
@@ -209,6 +432,7 @@ function startServer(port = PORT, host = process.env.HOST || "127.0.0.1") {
       taskQueue.start();
       const info = buildServerInfo(server, host);
       console.log(`Server running at ${info.url}`);
+      if (accounts?.setupRequired()) console.log(`首次管理员初始化码保存在 ${accounts.setupPath}`);
       resolve(info);
     };
 
@@ -224,6 +448,10 @@ function stopServer() {
   for (const run of activeReadingRuns.values()) {
     run.controller.abort(new Error("应用退出，主题整理已中断；重新打开后可重试。"));
   }
+  for (const run of activeTranslationRuns.values()) {
+    run.controller.abort(new Error("Translation interrupted because the app closed. Retry to resume."));
+  }
+  for (const controller of activeQaRuns) controller.abort(new Error("应用退出，问答已停止。"));
   for (const child of activeChildProcesses) {
     try {
       child.kill("SIGTERM");
@@ -829,7 +1057,17 @@ async function handleTranscribe(req, res) {
   }
 }
 
+function assertQueueCapacity(count) {
+  const pending = ownTasks().filter(task => ["queued", "resolving", "running"].includes(task.state)).length;
+  if (pending + count > limits.pendingTasks) throw Object.assign(new Error(`最多保留 ${limits.pendingTasks} 个待处理任务，请等待部分任务完成。`), { statusCode: 429 });
+  const stats = fs.statfsSync(APP_DATA_DIR);
+  if (Number(stats.bavail) * Number(stats.bsize) < 2 * 1024 ** 3) throw Object.assign(new Error("服务器可用磁盘不足 2GB，已暂停接收新任务。"), { statusCode: 507 });
+}
+
 async function handleEnqueue(req, res) {
+  const userId = currentUserId();
+  if (SERVER_MODE && enqueueing.has(userId)) return sendJson(res, 429, { error: "正在解析上一条链接，请稍后添加。" });
+  if (SERVER_MODE) enqueueing.add(userId);
   try {
     const body = await readJson(req);
     const videoUrl = String(body.url || "").trim();
@@ -837,13 +1075,23 @@ async function handleEnqueue(req, res) {
     if (!["https:", "http:"].includes(parsed.protocol)) throw new Error("请输入有效的视频链接。");
     if (!isConfiguredApiKey(ASR_API_KEY)) throw new Error("请先配置 ASR_API_KEY 和 ASR_BASE_URL。");
     assertRequiredCommands(["yt-dlp", "ffmpeg", "ffprobe"]);
-    const existing = taskQueue.list().find(task => task.url === videoUrl &&
+    assertVideoUrl(videoUrl);
+    const existing = ownTasks().find(task => task.url === videoUrl &&
       ["queued", "resolving", "running"].includes(task.state));
     if (existing) return sendJson(res, 200, { tasks: [existing], duplicates: 1 });
+    if (SERVER_MODE) assertQueueCapacity(1);
     const entries = await fetchPlaylistEntries(videoUrl);
+    const candidates = entries || [{ url: videoUrl }];
+    if (SERVER_MODE) {
+      if (candidates.length > limits.playlist) throw Object.assign(new Error(`每次最多添加 ${limits.playlist} 个视频，请拆分合集。`), { statusCode: 400 });
+      candidates.forEach(entry => assertVideoUrl(entry.url));
+      const newCount = candidates.filter(entry => !ownTasks().some(task => task.url === entry.url && ["queued", "resolving", "running"].includes(task.state))).length;
+      assertQueueCapacity(newCount);
+      accounts.consume(userId, "tasks", newCount, limits.dailyTasks);
+    }
     const added = [];
     let duplicates = 0;
-    for (const entry of entries || [{ url: videoUrl }]) {
+    for (const entry of candidates) {
       const job = createJob(entry.url);
       let title = entry.title;
       if (!title) {
@@ -854,14 +1102,14 @@ async function handleEnqueue(req, res) {
           writeJsonFile(job.metadataPath, { ...readJsonFile(job.metadataPath), ...info, sourceUrl: entry.url });
         }
       }
-      const result = taskQueue.add({ url: entry.url, title, jobId: job.id });
+      const result = taskQueue.add({ url: entry.url, title, jobId: job.id, ...(SERVER_MODE ? { userId } : {}) });
       added.push(result.task);
       if (result.duplicate) duplicates++;
     }
     return sendJson(res, 200, { tasks: added, duplicates });
   } catch (error) {
-    return sendJson(res, 400, { error: getErrorMessage(error) });
-  }
+    return sendJson(res, error.statusCode || 400, { error: getErrorMessage(error) });
+  } finally { if (SERVER_MODE) enqueueing.delete(userId); }
 }
 
 async function runQueuedTranscription(task, onEvent, signal) {
@@ -1184,6 +1432,18 @@ async function handleStop(req, res) {
     const body = await readJson(req).catch(() => ({}));
     const reason = String(body.reason || "").trim() || JOB_STOPPED_MESSAGE;
 
+    if (SERVER_MODE) {
+      const ids = new Set(ownTasks().map(task => task.jobId));
+      const target = String(body.jobId || "").trim().toLowerCase();
+      if (!body.all && !ids.has(target)) return sendJson(res, 404, { error: "任务不存在。" });
+      const stopped = [];
+      for (const task of ownTasks()) {
+        if ((body.all || task.jobId === target) && ["queued", "resolving", "running"].includes(task.state)) {
+          taskQueue.cancel(task.id); stopped.push(task.jobId);
+        }
+      }
+      return sendJson(res, 200, { stopped });
+    }
     if (body.all === true) {
       return sendJson(res, 200, { stopped: stopAllJobRuns(reason) });
     }
@@ -1198,6 +1458,10 @@ async function handleStop(req, res) {
 }
 
 async function handleAsk(req, res) {
+  const controller = new AbortController();
+  const disconnect = () => { if (!res.writableEnded) controller.abort(new Error("问答请求已取消。")); };
+  let streaming = false;
+  const sendAnswerEvent = event => { if (!res.destroyed) res.write(`${JSON.stringify(event)}\n`); };
   try {
     const body = await readJson(req);
     const apiKey = String(process.env.DASHSCOPE_API_KEY || "").trim();
@@ -1224,21 +1488,44 @@ async function handleAsk(req, res) {
     }
 
     const metadata = readJsonFile(job.metadataPath);
+    if (shuttingDown) return sendJson(res, 503, { error: "应用正在退出，请重新打开后提问。" });
+    controller.userId = currentUserId();
+    activeQaRuns.add(controller);
+    res.on("close", disconnect);
+    streaming = body.stream === true;
+    if (streaming) {
+      res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache", "X-Accel-Buffering": "no" });
+      res.flushHeaders();
+    }
     const answer = await askAboutTranscript({
       apiKey,
       question,
       transcript,
       title: metadata.title || "未命名视频",
-      sourceUrl: metadata.sourceUrl || sourceUrl || ""
+      sourceUrl: metadata.sourceUrl || sourceUrl || "",
+      signal: controller.signal,
+      onDelta: streaming ? text => sendAnswerEvent({ type: "answer-delta", text }) : undefined
     });
 
+    if (streaming) {
+      sendAnswerEvent({ type: "answer-done", answer, jobId: job.id });
+      return res.end();
+    }
     sendJson(res, 200, {
       answer,
       jobId: job.id,
       transcriptPath: job.transcriptPath
     });
   } catch (error) {
-    sendJson(res, 500, { error: getErrorMessage(error) });
+    if (res.destroyed) return;
+    if (streaming) {
+      sendAnswerEvent({ type: "error", error: getErrorMessage(error) });
+      return res.end();
+    }
+    sendJson(res, error.code === "MODEL_TIMEOUT" ? 504 : 500, { error: getErrorMessage(error) });
+  } finally {
+    activeQaRuns.delete(controller);
+    res.removeListener("close", disconnect);
   }
 }
 
@@ -1324,7 +1611,7 @@ async function generateReadingForJob(job, { onProgress, signal } = {}) {
           onProgress: (progress) => publish(progress),
           requestModel: (messages) => callDashScopeChat(apiKey, {
             model: CHAT_MODEL_NAME, messages, stream: true
-          }, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]) })
+          }, { signal: controller.signal })
         });
         controller.signal.throwIfAborted();
         if (getTranscriptHash(readTextFile(job.transcriptPath)) !== sourceHash) {
@@ -1408,6 +1695,181 @@ async function handleReading(req, res) {
   }
 }
 
+function translationHttpError(statusCode, message) {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+function resolveTranslationTarget(input) {
+  let targetLanguage;
+  try { targetLanguage = normalizeTargetLanguage(input.targetLanguage); }
+  catch { throw translationHttpError(400, "Choose a supported translation language."); }
+  const jobId = String(input.jobId || "").trim();
+  const sourceUrl = String(input.url || "").trim();
+  let job;
+  if (jobId) job = getJobById(jobId);
+  else if (sourceUrl) {
+    try {
+      const parsed = new URL(sourceUrl);
+      if (!["http:", "https:"].includes(parsed.protocol)) throw new Error();
+      job = createJob(sourceUrl);
+    } catch { throw translationHttpError(400, "Provide a valid video URL or job ID."); }
+  }
+  if (!job) throw translationHttpError(400, "Provide a valid video URL or job ID.");
+  if (!fs.existsSync(job.transcriptPath)) throw translationHttpError(404, "No saved transcript was found.");
+  return { job, targetLanguage };
+}
+
+function translationPaths(job, targetLanguage) {
+  const language = normalizeTargetLanguage(targetLanguage);
+  const prefix = path.join(job.dir, "translations", language);
+  return { document: `${prefix}.json`, state: `${prefix}.state.json`,
+    partial: `${prefix}.partial.json`, markdown: `${prefix}.md`, bilingual: `${prefix}.bilingual.md` };
+}
+
+function translationRunKey(job, targetLanguage) { return `${job.id}:${targetLanguage}`; }
+
+function validTranslationParagraphs(paragraphs, transcript, partial = false) {
+  if (!Array.isArray(paragraphs)) return false;
+  let source;
+  try { source = splitTranscript(transcript); } catch { return false; }
+  if (partial ? paragraphs.length > source.length : paragraphs.length !== source.length) return false;
+  return paragraphs.every((item, index) => item && item.id === `p-${index + 1}` && item.sourceText === source[index]
+    && typeof item.translatedText === "string"
+    && (source[index].trim() ? Boolean(item.translatedText.trim()) : item.translatedText === source[index]));
+}
+
+function getTranslationState(job, targetLanguage) {
+  const paths = translationPaths(job, targetLanguage);
+  const transcript = readTextFile(job.transcriptPath);
+  const sourceHash = getTranscriptHash(transcript);
+  const translation = readJsonFile(paths.document);
+  const state = readJsonFile(paths.state);
+  const base = { jobId: job.id, targetLanguage, translation: null,
+    translationStatus: "missing", translationError: "", translationProgress: { percent: 0, completed: 0, total: 0 } };
+  // The source bodies belong to the application, never to the model response.
+  const paragraphs = translation.paragraphs;
+  const validDocument = transcript.trim() && translation.version === 1 && translation.sourceHash === sourceHash
+    && translation.targetLanguage === targetLanguage && validTranslationParagraphs(paragraphs, transcript);
+  if (validDocument) {
+    return { ...base, translation, translationStatus: "ready",
+      translationProgress: { percent: 100, completed: paragraphs.length, total: paragraphs.length } };
+  }
+  const run = activeTranslationRuns.get(translationRunKey(job, targetLanguage));
+  if (run?.sourceHash === sourceHash) {
+    return { ...base, translationStatus: "generating", translationProgress: run.progress };
+  }
+  if (state.sourceHash !== sourceHash || state.targetLanguage !== targetLanguage) return base;
+  if (["generating", "failed"].includes(state.status)) {
+    return { ...base, translationStatus: "failed", translationProgress: state.translationProgress || base.translationProgress,
+      translationError: state.status === "generating" ? "Translation interrupted. Retry to resume from saved progress."
+        : state.error || "Translation failed. Retry to resume from saved progress." };
+  }
+  return base;
+}
+
+async function generateTranslationForJob(job, targetLanguage) {
+  const transcript = readTextFile(job.transcriptPath);
+  if (!transcript.trim()) throw translationHttpError(400, "The transcript is empty. Transcribe speech before translating.");
+  if (readJsonFile(job.checkpointPath).status !== "complete") {
+    throw translationHttpError(409, "Wait for transcription to finish before translating.");
+  }
+  if (shuttingDown) throw translationHttpError(503, "The app is closing. Reopen it to resume translation.");
+  const cached = getTranslationState(job, targetLanguage);
+  if (cached.translationStatus === "ready") return cached.translation;
+  const sourceHash = getTranscriptHash(transcript);
+  const key = translationRunKey(job, targetLanguage);
+  let run = activeTranslationRuns.get(key);
+  if (run && run.sourceHash !== sourceHash) throw translationHttpError(409, "The transcript changed. Stop the earlier translation before retrying.");
+  if (run?.controller.signal.aborted) throw translationHttpError(409, "Translation is stopping. Retry shortly.");
+  if (!run) {
+    if (activeTranslationRuns.size >= 2) throw translationHttpError(429, "Two translations are already running. Wait or stop one before starting another.");
+    const paths = translationPaths(job, targetLanguage);
+    const metadata = readJsonFile(job.metadataPath);
+    const controller = new AbortController();
+    run = { controller, sourceHash, progress: { percent: 0, completed: 0, total: 0 }, promise: null };
+    activeTranslationRuns.set(key, run);
+    const assertCurrent = () => {
+      controller.signal.throwIfAborted();
+      if (getTranscriptHash(readTextFile(job.transcriptPath)) !== sourceHash) {
+        throw new Error("The transcript changed during translation. Translate the updated transcript again.");
+      }
+    };
+    const publish = (progress, status = "generating") => {
+      assertCurrent();
+      const next = { ...progress, percent: status === "ready" ? 100 : Math.min(99, progress.percent || 0) };
+      writeJsonFile(paths.state, { sourceHash, targetLanguage, status, translationProgress: next, updatedAt: new Date().toISOString() });
+      run.progress = next;
+    };
+    run.promise = Promise.resolve().then(async () => {
+      try {
+        publish(run.progress);
+        const apiKey = String(process.env.DASHSCOPE_API_KEY || "").trim();
+        if (!isConfiguredApiKey(apiKey)) throw new Error("Configure a model API key before translating. The original transcript is saved.");
+        const partial = readJsonFile(paths.partial);
+        const previousParagraphs = partial.version === 1 && partial.sourceHash === sourceHash
+          && partial.targetLanguage === targetLanguage && partial.model === CHAT_MODEL_NAME
+          && validTranslationParagraphs(partial.paragraphs, transcript, true) ? partial.paragraphs : [];
+        const translation = await createTranslationDocument({
+          transcript, title: metadata.title || "Video transcript", sourceUrl: metadata.sourceUrl || "",
+          targetLanguage, model: CHAT_MODEL_NAME, previousParagraphs,
+          requestModel: messages => {
+            assertCurrent();
+            return callDashScopeChat(apiKey, { model: CHAT_MODEL_NAME, messages, stream: true, max_tokens: 8192 },
+              { signal: controller.signal });
+          },
+          onProgress: progress => publish(progress),
+          onBatch: paragraphs => {
+            assertCurrent();
+            writeJsonFile(paths.partial, { version: 1, sourceHash, targetLanguage, model: CHAT_MODEL_NAME,
+              paragraphs, updatedAt: new Date().toISOString() });
+          }
+        });
+        assertCurrent();
+        writeTextFileAtomic(paths.markdown, toTranslationMarkdown(translation));
+        writeTextFileAtomic(paths.bilingual, toTranslationMarkdown(translation, { bilingual: true }));
+        writeJsonFile(paths.document, translation);
+        publish({ completed: translation.paragraphs.length, total: translation.paragraphs.length, percent: 100 }, "ready");
+        removeFileIfExists(paths.partial);
+        return translation;
+      } catch (error) {
+        writeJsonFile(paths.state, { sourceHash, targetLanguage, status: "failed", translationProgress: run.progress,
+          error: getErrorMessage(error), updatedAt: new Date().toISOString() });
+        throw error;
+      } finally {
+        if (activeTranslationRuns.get(key) === run) activeTranslationRuns.delete(key);
+      }
+    });
+  }
+  return await run.promise;
+}
+
+async function handleTranslation(req, res, url) {
+  let target;
+  try {
+    const input = req.method === "GET" ? Object.fromEntries(url.searchParams) : await readJson(req);
+    target = resolveTranslationTarget(input);
+    if (req.method === "POST") await generateTranslationForJob(target.job, target.targetLanguage);
+    return sendJson(res, 200, getTranslationState(target.job, target.targetLanguage));
+  } catch (error) {
+    const state = target ? getTranslationState(target.job, target.targetLanguage) : {};
+    return sendJson(res, error.statusCode || 500, { ...state, error: getErrorMessage(error) });
+  }
+}
+
+async function handleTranslationCancel(req, res) {
+  try {
+    const { job, targetLanguage } = resolveTranslationTarget(await readJson(req));
+    const run = activeTranslationRuns.get(translationRunKey(job, targetLanguage));
+    if (run) {
+      run.controller.abort(new Error("Translation stopped. Retry to resume from saved progress."));
+      await run.promise.catch(() => {});
+    }
+    return sendJson(res, 200, getTranslationState(job, targetLanguage));
+  } catch (error) {
+    return sendJson(res, error.statusCode || 500, { error: getErrorMessage(error) });
+  }
+}
+
 function handleJobStatus(url, res) {
   const sourceUrl = String(url.searchParams.get("url") || "").trim();
   const jobId = String(url.searchParams.get("jobId") || "").trim();
@@ -1436,6 +1898,11 @@ function getPlatformLabel(videoUrl) {
   return labels[platform] || "web";
 }
 
+function downloadHistoryPath() {
+  return SERVER_MODE ? path.join(DATA_DIR, "server", "downloads", `${currentUserId()}.jsonl`)
+    : path.join(DATA_DIR, "download-history.jsonl");
+}
+
 function handleDownload(url, res) {
   const sourceUrl = String(url.searchParams.get("url") || "").trim();
   const jobId = String(url.searchParams.get("jobId") || "").trim();
@@ -1456,18 +1923,37 @@ function handleDownload(url, res) {
   const parts = [title, uploader, platform].filter(Boolean);
   const rawName = parts.join("-");
   const safeName = rawName.replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, "_").slice(0, 120);
-  const readingFormat = url.searchParams.get("format") === "reading";
+  const format = url.searchParams.get("format");
+  const readingFormat = format === "reading";
+  const translationFormat = ["translation", "bilingual"].includes(format);
   let content = fs.readFileSync(job.transcriptPath, "utf-8");
+  let translationLanguage = "";
   if (readingFormat) {
     const { reading } = getReadingState(job, content);
     if (!reading) return sendJson(res, 404, { error: "主题阅读版尚未生成，请先生成后再下载。" });
     content = toReadingMarkdown(reading);
   }
-  const fileName = readingFormat ? `${safeName}-主题阅读版.md` : `${safeName}.txt`;
+  if (translationFormat) {
+    try { translationLanguage = normalizeTargetLanguage(url.searchParams.get("targetLanguage")); }
+    catch { return sendJson(res, 400, { error: "Choose a supported translation language." }); }
+    const { translation } = getTranslationState(job, translationLanguage);
+    if (!translation) return sendJson(res, 404, { error: "Translate this transcript into the selected language before downloading." });
+    content = toTranslationMarkdown(translation, { bilingual: format === "bilingual" });
+  }
+  const fileName = translationFormat ? `${safeName}-${translationLanguage}${format === "bilingual" ? "-bilingual" : ""}.md`
+    : readingFormat ? `${safeName}-主题阅读版.md` : `${safeName}.txt`;
+  const historyPath = downloadHistoryPath();
+  res.once("finish", () => {
+    try { appendDownload(historyPath, { jobId: job.id, title, uploader,
+      sourceUrl: metadata.sourceUrl || sourceUrl, fileName,
+      format: translationFormat ? format : readingFormat ? "reading" : "raw",
+      targetLanguage: translationLanguage }); }
+    catch { console.error("下载已发送，但未能保存下载记录。请检查磁盘空间。"); }
+  });
   res.writeHead(200, {
-    "Content-Type": readingFormat ? "text/markdown; charset=utf-8" : "text/plain; charset=utf-8",
+    "Content-Type": readingFormat || translationFormat ? "text/markdown; charset=utf-8" : "text/plain; charset=utf-8",
     "Content-Disposition": `attachment; filename="${encodeURIComponent(fileName)}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-    "Access-Control-Allow-Origin": "*"
+    ...(!SERVER_MODE ? { "Access-Control-Allow-Origin": "*" } : {})
   });
   res.end(content);
 }
@@ -2546,7 +3032,7 @@ function isRetryableTranscribeError(error) {
   return /timeout|timed out|socket|network|ECONN|ETIMEDOUT|EPIPE|EAI_AGAIN|429|rate|Too Many|500|502|503|504|Bad Gateway|Service Unavailable|terminated|premature close|fetch failed|other side closed/i.test(message);
 }
 
-async function askAboutTranscript({ apiKey, question, transcript, title, sourceUrl }) {
+async function askAboutTranscript({ apiKey, question, transcript, title, sourceUrl, signal, onDelta }) {
   const trimmedTranscript = limitTextByChars(transcript, 90000);
   const body = {
     model: CHAT_MODEL_NAME,
@@ -2556,7 +3042,8 @@ async function askAboutTranscript({ apiKey, question, transcript, title, sourceU
         content: [
           "你是一个视频文稿问答助手。",
           "只基于用户提供的视频文稿回答问题；如果文稿里没有依据，请明确说文稿中没有相关信息。",
-          "回答要直接、清楚，必要时引用文稿中的关键句，但不要编造时间戳。"
+          "回答要直接、清楚，必要时引用文稿中的关键句，但不要编造时间戳。",
+          "使用 Markdown 排版，按内容需要使用小标题、列表、加粗和引用；不要给整个回答套代码围栏。"
         ].join("")
       },
       {
@@ -2571,10 +3058,11 @@ async function askAboutTranscript({ apiKey, question, transcript, title, sourceU
         ].filter(Boolean).join("\n")
       }
     ],
-    stream: true
+    stream: true,
+    max_tokens: 4096
   };
 
-  const text = await callDashScopeChat(apiKey, body);
+  const text = await callDashScopeChat(apiKey, body, { signal, onDelta });
   if (!text) {
     throw new Error("DashScope returned no answer text.");
   }
@@ -2583,29 +3071,7 @@ async function askAboutTranscript({ apiKey, question, transcript, title, sourceU
 }
 
 async function callDashScopeChat(apiKey, body, options = {}) {
-  const response = await fetch(`${API_BASE_URL}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${apiKey}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(body),
-    signal: options.signal
-  });
-
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    const detail = formatDashScopeDetail(data, response.statusText);
-    throw new Error(formatDashScopeError(detail));
-  }
-
-  const raw = await response.text();
-  const contentType = response.headers.get("content-type") || "";
-  if (/text\/event-stream/i.test(contentType) || /^\s*data:/m.test(raw)) {
-    return extractTextFromSse(raw);
-  }
-
-  return extractTextFromDashScope(JSON.parse(raw || "{}"));
+  return requestChat({ url: `${API_BASE_URL}/chat/completions`, apiKey, body, ...options });
 }
 
 function extractTextFromSse(text) {
@@ -2749,6 +3215,12 @@ function findNextIncompleteChunk(job, totalChunks) {
 }
 
 function buildPublicConfig() {
+  if (SERVER_MODE) return {
+    serverMode: true, limits, translation: { languages: TRANSLATION_LANGUAGES, maxConcurrent: 2 },
+    runtime: { binariesReady: binaryReport().every(item => item.ok) },
+    dashscope: { apiKeyConfigured: isConfiguredApiKey(process.env.DASHSCOPE_API_KEY), asrModel: ASR_MODEL_NAME, chatModel: CHAT_MODEL_NAME },
+    asr: { apiKeyConfigured: isConfiguredApiKey(ASR_API_KEY), model: ASR_MODEL_NAME }
+  };
   const apiKey = String(process.env.DASHSCOPE_API_KEY || "");
   return {
     dashscope: {
@@ -2763,6 +3235,7 @@ function buildPublicConfig() {
       baseUrl: ASR_BASE_URL,
       model: ASR_MODEL_NAME
     },
+    translation: { languages: TRANSLATION_LANGUAGES, maxConcurrent: 2 },
     ytdlpExtraArgsConfigured: YTDLP_EXTRA_ARGS.length > 0,
     runtime: {
       mode: runtimeMode(),
@@ -2841,8 +3314,8 @@ function delay(ms, signal) {
 }
 
 function createJob(videoUrl) {
-  const id = crypto.createHash("sha256").update(videoUrl).digest("hex").slice(0, 16);
-  const dir = path.join(JOBS_ROOT, id);
+  const id = crypto.createHash("sha256").update(SERVER_MODE ? `${currentUserId()}:${videoUrl}` : videoUrl).digest("hex").slice(0, 16);
+  const dir = path.join(scopedJobsRoot(), id);
   return {
     id,
     dir,
@@ -2866,7 +3339,7 @@ function archivePreviousAsrResults(job) {
   const previousModel = checkpoint.asrModel || metadata.asrModel;
   const manifest = readJsonFile(job.chunksManifestPath);
   if ((!previousModel || previousModel === ASR_MODEL_NAME) && manifest.kind !== "video") return;
-  const derivedPaths = [job.chunksDir, job.resultsDir, job.chunksManifestPath,
+  const derivedPaths = [job.chunksDir, job.resultsDir, job.chunksManifestPath, path.join(job.dir, "translations"),
     job.transcriptPath, job.readingPath, job.readingMarkdownPath, job.readingStatePath];
   if (!derivedPaths.some(filePath => fs.existsSync(filePath) &&
       (!fs.statSync(filePath).isDirectory() || fs.readdirSync(filePath).length))) return;
@@ -2889,7 +3362,7 @@ function getJobById(jobId) {
 
   // Hash IDs are canonical lowercase, including on case-insensitive macOS volumes.
   jobId = jobId.toLowerCase();
-  const dir = path.join(JOBS_ROOT, jobId);
+  const dir = path.join(scopedJobsRoot(), jobId);
   return {
     id: jobId,
     dir,
@@ -3198,6 +3671,7 @@ async function fetchPlaylistEntries(videoUrl) {
 
     const output = await runCommand("yt-dlp", [
       "--flat-playlist",
+      ...(SERVER_MODE ? ["--playlist-end", String(limits.playlist + 1)] : []),
       "--yes-playlist",
       "--print",
       "%(id)s\t%(title)s\t%(url)s",
@@ -3255,6 +3729,7 @@ async function getMediaDuration(mediaPath) {
   ]);
 
   const duration = Number(output.trim());
+  if (SERVER_MODE && duration > limits.maxDuration) throw new Error(`视频时长超过服务器限制（${Math.floor(limits.maxDuration / 60)} 分钟）。`);
   if (!Number.isFinite(duration)) {
     throw new Error("Could not determine media duration.");
   }
@@ -3281,6 +3756,11 @@ function findCommandInPath(command) {
 }
 
 function runCommand(command, args, options = {}) {
+  if (SERVER_MODE && command === "yt-dlp") {
+    assertVideoUrl(args.at(-1));
+    args = ["--ignore-config", "--use-extractors", "default,-generic", "--no-cookies", "--no-cookies-from-browser", "--max-filesize", "1G",
+      "--match-filter", `!is_live & duration <= ${limits.maxDuration}`, ...args];
+  }
   // Always spawn the absolute path: a packaged .app has a minimal PATH and
   // /opt/homebrew/bin is not in it unless the user's shell is involved.
   const executable = resolveBinary(command, process.env);
@@ -3388,7 +3868,7 @@ function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8"
   });
-  res.end(JSON.stringify(payload));
+  res.end(JSON.stringify(payload, SERVER_MODE ? (key, value) => key.endsWith("Path") && typeof value === "string" ? path.basename(value) : value : undefined));
 }
 
 function serveFile(res, filePath, contentType) {
@@ -3399,22 +3879,27 @@ function serveFile(res, filePath, contentType) {
 }
 
 function setCorsHeaders(res) {
+  if (SERVER_MODE) return;
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
 }
 
 function readJson(req) {
+  if (req.parsedBody !== undefined) return Promise.resolve(req.parsedBody);
   return new Promise((resolve, reject) => {
     let raw = "";
+    let bytes = 0;
     req.on("data", (chunk) => {
+      bytes += chunk.length;
+      if (bytes > 64 * 1024) { reject(Object.assign(new Error("请求内容不能超过 64KB。"), { statusCode: 413 })); return; }
       raw += chunk.toString();
     });
     req.on("end", () => {
       try {
         resolve(raw ? JSON.parse(raw) : {});
       } catch (error) {
-        reject(new Error("Invalid JSON request body."));
+        reject(Object.assign(new Error("Invalid JSON request body."), { statusCode: 400 }));
       }
     });
     req.on("error", reject);

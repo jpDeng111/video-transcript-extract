@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · 视频转写问答</title><link rel="stylesheet" href="/styles.css">
+</head>
+<body class="login-page">
+  <main class="login-layout">
+    <section class="login-intro">
+      <p class="eyebrow">Video transcript QA · 私人工作区</p>
+      <h1>把视频，变成<br>可以追问的知识。</h1>
+      <p class="lede">粘贴链接，后台自动转写。阅读、翻译、提问，所有文稿都保存在你的账号里。</p>
+      <div class="login-benefits"><p><strong>01</strong> 多平台视频，一处整理</p><p><strong>02</strong> 关闭网页，任务继续</p><p><strong>03</strong> 独立账号，私人文稿</p></div>
+      <p class="hint">计算任务由站点所有者的电脑处理。电脑在线时即可使用服务。</p>
+    </section>
+    <section class="panel login-card" aria-labelledby="auth-title">
+      <p class="eyebrow" data-auth-eyebrow>欢迎回来</p><h2 id="auth-title">登录你的工作区</h2>
+      <p class="hint" data-auth-description>使用邮箱和密码继续。</p>
+      <form data-auth-form>
+        <label data-name-label hidden>昵称<input name="name" type="text" autocomplete="nickname" maxlength="50"></label>
+        <label>邮箱<input name="email" type="email" autocomplete="username" maxlength="254" required></label>
+        <label>密码<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+        <label data-setup-label hidden>管理员初始化码<input name="setupToken" type="password" autocomplete="off"><span class="hint">从服务器 data/server/owner-setup-token.txt 读取，仅首次使用。</span></label>
+        <p class="auth-message" data-auth-message role="status" aria-live="polite"></p>
+        <button type="submit" data-auth-submit disabled>正在连接…</button>
+      </form>
+      <button class="secondary-button" data-auth-toggle type="button" hidden>没有账号？注册</button>
+      <p class="hint">邮箱用作登录名。忘记密码时，请联系站点管理员。</p>
+    </section>
+  </main>
+  <script src="/login.js"></script>
+</body>
+</html>

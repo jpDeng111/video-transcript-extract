@@ -1,6 +1,6 @@
 {
   "name": "video-script-extract",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Local web app to extract transcripts from video URLs",
   "main": "electron/main.js",
   "scripts": {
@@ -11,7 +11,15 @@
     "dist:local": "electron-builder --config.mac.timestamp=none",
     "dist:mas": "electron-builder --mac mas",
     "fetch:binaries": "bash scripts/fetch-binaries.sh",
-    "check:mas": "node scripts/mas-preflight.js"
+    "check:mas": "node scripts/mas-preflight.js",
+    "server": "node scripts/server-host.js",
+    "service:prepare": "node scripts/service-macos.js prepare",
+    "service:install": "node scripts/service-macos.js install",
+    "service:status": "node scripts/service-macos.js status",
+    "service:stop": "node scripts/service-macos.js stop",
+    "service:uninstall": "node scripts/service-macos.js uninstall",
+    "test": "node --test tests/*.test.cjs",
+    "accounts": "node scripts/manage-users.js"
   },
   "build": {
     "appId": "local.video-script-extract",
@@ -71,5 +79,8 @@
   "devDependencies": {
     "electron": "^37.2.0",
     "electron-builder": "^26.0.12"
+  },
+  "dependencies": {
+    "markdown-it": "15.0.3"
   }
 }
