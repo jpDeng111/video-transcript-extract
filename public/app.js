@@ -205,6 +205,8 @@ let qaHasQuestion = false;
 let answerRenderFrame = null;
 let pendingAnswerMarkdown = "";
 let reading = null;
+// Validated batches of a run still in progress; never downloadable, never persisted.
+let readingPartial = null;
 let readingStatus = "missing";
 let readingError = "";
 let transcriptComplete = false;
@@ -476,6 +478,10 @@ function pollReadingProgress(target, requestId, { followResult = false } = {}) {
         readingProgress.update({ stage: "reading", ...data.readingProgress });
         if (followResult) overallProgress.update({ stage: "reading", ...data.readingProgress });
       }
+      // Manual runs learn about finished batches from the polled state.
+      if (data.readingStatus === "generating" && data.readingPartial) {
+        applyReadingState({ readingPartial: data.readingPartial });
+      }
       if (followResult && data.readingStatus !== "generating") settle(data);
     } catch (error) {
       // Manual POSTs own their result; history-only observers have no other
@@ -541,6 +547,7 @@ function resetDocument() {
   transcriptOutput.value = "";
   setUiText(transcriptPath, "尚未生成");
   reading = null;
+  readingPartial = null;
   readingStatus = "missing";
   readingError = "";
   readingTitle.textContent = "";
@@ -603,13 +610,13 @@ function appendPoints(list, points) {
   }
 }
 
-function renderReadingDocument() {
-  readingTitle.textContent = reading.title || "视频文稿";
-  readingSummary.textContent = reading.summary || "";
-  appendPoints(readingPoints, reading.keyPoints);
+function renderReadingDocument(document_ = reading) {
+  readingTitle.textContent = document_.title || "视频文稿";
+  readingSummary.textContent = document_.summary || "";
+  appendPoints(readingPoints, document_.keyPoints);
   readingToc.replaceChildren();
   readingSections.replaceChildren();
-  for (const [index, section] of (reading.sections || []).entries()) {
+  for (const [index, section] of (document_.sections || []).entries()) {
     // Model-provided IDs/HTML never become selectors, anchors or markup.
     const id = `reading-topic-${index + 1}`;
     const article = document.createElement("section");
@@ -648,10 +655,12 @@ function renderReadingDocument() {
 function renderReadingState() {
   const ready = readingStatus === "ready" && Boolean(reading);
   const generating = readingStatus === "generating" || (readingStatus === "ready" && !reading);
+  const preview = generating && Boolean(readingPartial);
   readingState.dataset.state = readingStatus;
   readingView.setAttribute("aria-busy", String(generating));
-  readingDocument.hidden = !ready;
+  readingDocument.hidden = !(ready || preview);
   setUiText(readingMessage, ready ? "按主题阅读，原始逐字稿完整保留。"
+    : preview ? `正在整理，已完成 ${readingPartial.sections.length} 个主题，可先阅读；全部完成后才能下载。`
     : generating ? "正在整理主题、重点与目录，请稍候。你仍可切换查看逐字稿。"
     : readingStatus === "failed" ? "主题整理失败，原始逐字稿不受影响。可以重试。"
     : transcriptComplete ? "这份文稿尚未整理。生成主题阅读，更轻松地回看重点与原文。"
@@ -671,14 +680,29 @@ function applyReadingState(data) {
   if (data.reading !== undefined) {
     reading = data.reading && data.reading.version === 1 ? data.reading : null;
   }
+  if (data.readingPartial !== undefined) {
+    readingPartial = data.readingPartial && data.readingPartial.version === 1 ? data.readingPartial : null;
+  }
   if (data.readingStatus !== undefined) readingStatus = data.readingStatus;
   if (data.readingError !== undefined) readingError = data.readingError || "";
   if (readingStatus === "generating" && !readingProgress.get().running) readingProgress.start();
   if (data.readingProgress && readingStatus === "generating") readingProgress.update({ stage: "reading", ...data.readingProgress });
   if (readingStatus === "ready" && reading) {
+    readingPartial = null;
+    // The last batch's progress can arrive after polling has already stopped.
+    const progress = readingProgress.get();
+    if (progress.running && progress.total) {
+      readingProgress.update({ stage: "reading", completed: progress.total, total: progress.total, percent: 100 });
+    }
     readingProgress.finish(true);
-    renderReadingDocument();
-  } else if (readingStatus === "failed") readingProgress.finish(false);
+    renderReadingDocument(reading);
+  } else if (readingStatus === "failed") {
+    // A preview is only trustworthy while its run is alive; drop it on failure.
+    readingPartial = null;
+    readingProgress.finish(false);
+  } else if (readingStatus === "generating" && readingPartial) {
+    renderReadingDocument(readingPartial);
+  }
   renderReadingState();
 }
 
@@ -737,6 +761,7 @@ generateReadingButton.addEventListener("click", async () => {
   pendingReadingRequest = requestId;
   historyRequestId += 1;
   readingStatus = "generating";
+  readingPartial = null;
   readingError = "";
   cancelReadingPolling();
   const controller = new AbortController();

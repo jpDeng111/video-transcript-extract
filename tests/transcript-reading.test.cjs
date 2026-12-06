@@ -410,6 +410,81 @@ test('invalid output is retried with correction feedback and can recover', async
   assert.equal(wholeBody(reading), '甲。\n\n乙。');
 });
 
+test('each validated batch emits a growing preview document', async () => {
+  let calls = 0;
+  const previews = [];
+  const reading = await makeReading('完整原文。'.repeat(9000), {
+    onBatch: async (preview) => { previews.push(preview); },
+    requestModel: async (messages) => JSON.stringify(validResponse(payloadFrom(messages), ++calls)),
+  });
+  assert.ok(calls > 2);
+  assert.equal(previews.length, calls);
+  const fullBody = wholeBody(reading);
+  previews.forEach((preview, index) => {
+    assert.equal(preview.version, 1);
+    assert.equal(preview.sourceHash, reading.sourceHash);
+    assert.equal(preview.title, reading.title);
+    assert.equal(preview.model, reading.model);
+    assert.deepEqual(Object.keys(preview).sort(), Object.keys(reading).sort());
+    // Every preview is the ordered prefix of the final body, never rewritten text.
+    assert.ok(fullBody.startsWith(wholeBody(preview)));
+    assert.equal(preview.sections.length, index + 1);
+    assert.deepEqual(preview.sections.map(section => section.id),
+      Array.from({ length: index + 1 }, (_, position) => `topic-${position + 1}`));
+  });
+  assert.deepEqual(previews.at(-1).sections, reading.sections);
+  assert.equal(previews.at(-1).summary, reading.summary);
+  assert.deepEqual(previews.at(-1).keyPoints, reading.keyPoints);
+});
+
+test('a rejected batch never reaches onBatch, and observer errors propagate', async () => {
+  let calls = 0;
+  let firstBatchDone = false;
+  const previews = [];
+  await assert.rejects(makeReading('完整原文。'.repeat(9000), {
+    onBatch: (preview) => { previews.push(preview); },
+    requestModel: async (messages) => {
+      calls += 1;
+      const payload = payloadFrom(messages);
+      if (firstBatchDone) return '{invalid}';
+      firstBatchDone = true;
+      return JSON.stringify(validResponse(payload, calls));
+    },
+  }), /Reading batch 2\/\d+: model response is not valid JSON/);
+  assert.equal(previews.length, 1);
+
+  const error = new Error('observer failed');
+  await assert.rejects(makeReading('原文', { onBatch: true }), /onBatch must be a function/);
+  await assert.rejects(makeReading('原文', { onBatch: async () => { throw error; } }), (caught) => caught === error);
+});
+
+test('a smaller batch length splits the same transcript into more batches and previews', async () => {
+  const source = '完整原文。'.repeat(9000);
+  let defaultCalls = 0;
+  let smallCalls = 0;
+  const smallBudget = 6000;
+  const previews = [];
+  const reading = await makeReading(source, {
+    batchLength: smallBudget,
+    onBatch: async (preview) => { previews.push(preview); },
+    requestModel: async (messages) => {
+      smallCalls += 1;
+      assert.ok(messages.slice(0, 2).reduce((sum, message) => sum + message.content.length, 0) <= smallBudget);
+      return JSON.stringify(validResponse(payloadFrom(messages), smallCalls));
+    },
+  });
+  await makeReading(source, {
+    requestModel: async (messages) => JSON.stringify(validResponse(payloadFrom(messages), ++defaultCalls)),
+  });
+  assert.ok(smallCalls > defaultCalls);
+  assert.equal(previews.length, smallCalls);
+  assert.equal(wholeBody(reading), source);
+  for (const [name, value] of [['zero', 0], ['negative', -1], ['fraction', 1.5], ['string', '6000'], ['null', null], ['infinite', Infinity]]) {
+    await assert.rejects(makeReading('原文', { batchLength: value }), /batchLength must be a positive integer/);
+  }
+  await assert.rejects(makeReading('原文。', { batchLength: 1 }), /exceeds the model input character budget/);
+});
+
 test('Markdown contains overview, points, source, matching local anchors and unchanged source text', async () => {
   const source = '第一段的原文。\n\n第二段的原文，保留所有标点！';
   const reading = await makeReading(source);

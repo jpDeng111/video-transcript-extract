@@ -56,6 +56,7 @@ const ASR_MODEL_NAME = process.env.ASR_MODEL || "qwen-audio-3.1-asr-flash";
 const ASR_API_KEY = String(process.env.ASR_API_KEY || "").trim();
 const ASR_BASE_URL = String(process.env.ASR_BASE_URL || "https://dashscope.aliyuncs.com/compatible-mode/v1").replace(/\/+$/, "");
 const CHAT_MODEL_NAME = process.env.DASHSCOPE_CHAT_MODEL || "qwen3.7-plus";
+const READING_BATCH_LENGTH = boundedDownloadSetting(process.env.READING_BATCH_LENGTH, 18000, 4000, 18000);
 const API_BASE_URL = String(
   process.env.DASHSCOPE_BASE_URL || "https://dashscope.aliyuncs.com/compatible-mode/v1"
 ).replace(/\/+$/, "");
@@ -1540,7 +1541,7 @@ function getReadingState(job, transcript = readTextFile(job.transcriptPath)) {
   }
   const run = activeReadingRuns.get(job.id);
   if (run?.sourceHash === sourceHash) {
-    return { reading: null, readingStatus: "generating", readingError: "", readingProgress: run.progress };
+    return { reading: null, readingStatus: "generating", readingError: "", readingProgress: run.progress, readingPartial: run.partial || null };
   }
   if (state.sourceHash !== sourceHash) {
     return { reading: null, readingStatus: "missing", readingError: "" };
@@ -1563,7 +1564,7 @@ function notifyReadingSubscriber(run, subscriber) {
   }
 }
 
-async function generateReadingForJob(job, { onProgress, signal } = {}) {
+async function generateReadingForJob(job, { onProgress, onBatch, signal } = {}) {
   const transcript = readTextFile(job.transcriptPath).trim();
   if (!transcript) throw new Error("文稿为空，请先完成转写。");
   const cached = getReadingState(job, transcript);
@@ -1581,7 +1582,7 @@ async function generateReadingForJob(job, { onProgress, signal } = {}) {
     const apiKey = String(process.env.DASHSCOPE_API_KEY || "").trim();
     const metadata = readJsonFile(job.metadataPath);
     const controller = new AbortController();
-    run = { controller, sourceHash, progress: { percent: null }, subscribers: new Set(), promise: null };
+    run = { controller, sourceHash, progress: { percent: null }, partial: null, subscribers: new Set(), promise: null };
     const publish = (progress, status = "generating") => {
       controller.signal.throwIfAborted();
       // All batches may be validated, but saving/hash verification is still pending.
@@ -1608,7 +1609,13 @@ async function generateReadingForJob(job, { onProgress, signal } = {}) {
           title: metadata.title || "未命名视频",
           sourceUrl: metadata.sourceUrl || "",
           model: CHAT_MODEL_NAME,
+          batchLength: READING_BATCH_LENGTH,
           onProgress: (progress) => publish(progress),
+          onBatch: (partial) => {
+            // Validated batches only; the finished document still decides what is saved.
+            run.partial = partial;
+            return onBatch ? onBatch(partial) : undefined;
+          },
           requestModel: (messages) => callDashScopeChat(apiKey, {
             model: CHAT_MODEL_NAME, messages, stream: true
           }, { signal: controller.signal })
@@ -1663,7 +1670,10 @@ async function prepareReadingAfterTranscribe(job, sendEvent, signal) {
   try {
     const reading = await generateReadingForJob(job, {
       signal,
-      onProgress: (progress) => sendStageProgress(job, sendEvent, "reading", progress)
+      onProgress: (progress) => sendStageProgress(job, sendEvent, "reading", progress),
+      onBatch: (partial) => sendEvent({
+        type: "reading-status", jobId: job.id, readingStatus: "generating", readingPartial: partial
+      })
     });
     sendEvent({ type: "reading-status", jobId: job.id, readingStatus: "ready", message: "主题阅读版已保存。" });
     return { reading, readingStatus: "ready", readingError: "" };
