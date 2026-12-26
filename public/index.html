@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>视频转写问答</title>
-    <link rel="stylesheet" href="/styles.css?v=history-v1">
+    <link rel="stylesheet" href="/styles.css?v=pdf-v1">
   </head>
   <body>
     <main class="shell">
@@ -124,10 +124,12 @@
           <div class="panel-heading">
             <h2 data-ui>已保存文稿</h2>
             <div class="heading-actions">
+              <button class="secondary-button" data-download-pdf type="button" disabled data-ui>导出 PDF</button>
               <button class="secondary-button" data-download-reading type="button" disabled data-ui>下载阅读版 · Markdown</button>
               <button class="secondary-button" data-download type="button" disabled data-ui>下载原文</button>
             </div>
           </div>
+          <p class="reading-error" data-pdf-error role="alert" hidden></p>
           <div class="transcript-tabs" role="tablist" aria-label="文稿视图">
             <button id="reading-tab" data-view="reading" type="button" role="tab" aria-selected="true" aria-controls="reading-view" data-ui>主题阅读</button>
             <button id="raw-tab" data-view="raw" type="button" role="tab" aria-selected="false" aria-controls="raw-view" tabindex="-1" data-ui>逐字稿</button>
@@ -241,8 +243,8 @@
     <script src="/account.js?v=1"></script>
     <script src="/vendor/markdown-it.js?v=15.0.3"></script>
     <script src="/answer-markdown.js?v=1"></script>
-    <script src="/app.js?v=history-v1"></script>
+    <script src="/app.js?v=pdf-v1"></script>
     <script src="/history-calendar.js?v=1"></script>
-    <script src="/history.js?v=1"></script>
+    <script src="/history.js?v=pdf-v1"></script>
   </body>
 </html>

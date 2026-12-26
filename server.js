@@ -9,6 +9,7 @@ const { finished } = require("node:stream/promises");
 const { TaskQueue } = require("./lib/task-queue");
 const { videoRecords, fileRecords, appendDownload, historyView } = require("./lib/download-history");
 const { requestChat } = require("./lib/chat-client");
+const { renderTranscriptPdf } = require("./lib/transcript-pdf");
 const { spawn } = require("child_process");
 const { createReadingDocument, getTranscriptHash, toReadingMarkdown, splitTranscript } = require("./lib/transcript-reading");
 const { TRANSLATION_LANGUAGES, normalizeTargetLanguage, createTranslationDocument,
@@ -307,7 +308,7 @@ async function handleRequest(req, res) {
     }
 
     if (req.method === "GET" && url.pathname === "/api/download") {
-      return handleDownload(url, res);
+      return await handleDownload(url, res);
     }
 
     if (req.method === "GET" && url.pathname === "/api/quittr/analytics") {
@@ -1913,7 +1914,7 @@ function downloadHistoryPath() {
     : path.join(DATA_DIR, "download-history.jsonl");
 }
 
-function handleDownload(url, res) {
+async function handleDownload(url, res) {
   const sourceUrl = String(url.searchParams.get("url") || "").trim();
   const jobId = String(url.searchParams.get("jobId") || "").trim();
   const job = jobId ? getJobById(jobId) : sourceUrl ? createJob(sourceUrl) : null;
@@ -1932,12 +1933,29 @@ function handleDownload(url, res) {
   const platform = getPlatformLabel((metadata && metadata.sourceUrl) || sourceUrl);
   const parts = [title, uploader, platform].filter(Boolean);
   const rawName = parts.join("-");
-  const safeName = rawName.replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, "_").slice(0, 120);
+  const safeName = rawName.replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, "_").slice(0, 120).toWellFormed();
   const format = url.searchParams.get("format");
   const readingFormat = format === "reading";
   const translationFormat = ["translation", "bilingual"].includes(format);
   let content = fs.readFileSync(job.transcriptPath, "utf-8");
   let translationLanguage = "";
+  const pdfFormat = format === "pdf" || format === "raw-pdf";
+  let pdfEdition;
+  if (pdfFormat) {
+    const checkpoint = readJsonFile(job.checkpointPath);
+    if (!content.trim() || (checkpoint.status !== "complete" &&
+        !(checkpoint.totalChunks > 0 && checkpoint.completedChunks >= checkpoint.totalChunks))) {
+      return sendJson(res, 409, { error: "请先完成转写再导出 PDF。" });
+    }
+    if (SERVER_MODE) accounts.rate(`pdf:${currentUserId()}`, 10, 60000);
+    const reading = format === "pdf" ? getReadingState(job, content).reading : null;
+    pdfEdition = reading ? "pdf" : "raw-pdf";
+    content = await renderTranscriptPdf({
+      transcript: content, reading, title, uploader, platform, seconds: checkpoint.durationSeconds,
+      sourceUrl: metadata.sourceUrl || checkpoint.sourceUrl || sourceUrl,
+      english: url.searchParams.get("lang") === "en"
+    });
+  }
   if (readingFormat) {
     const { reading } = getReadingState(job, content);
     if (!reading) return sendJson(res, 404, { error: "主题阅读版尚未生成，请先生成后再下载。" });
@@ -1950,18 +1968,19 @@ function handleDownload(url, res) {
     if (!translation) return sendJson(res, 404, { error: "Translate this transcript into the selected language before downloading." });
     content = toTranslationMarkdown(translation, { bilingual: format === "bilingual" });
   }
-  const fileName = translationFormat ? `${safeName}-${translationLanguage}${format === "bilingual" ? "-bilingual" : ""}.md`
+  const fileName = pdfFormat ? `${safeName}-${pdfEdition === "pdf" ? "reading" : "transcript"}.pdf`
+    : translationFormat ? `${safeName}-${translationLanguage}${format === "bilingual" ? "-bilingual" : ""}.md`
     : readingFormat ? `${safeName}-主题阅读版.md` : `${safeName}.txt`;
   const historyPath = downloadHistoryPath();
   res.once("finish", () => {
     try { appendDownload(historyPath, { jobId: job.id, title, uploader,
       sourceUrl: metadata.sourceUrl || sourceUrl, fileName,
-      format: translationFormat ? format : readingFormat ? "reading" : "raw",
+      format: pdfFormat ? pdfEdition : translationFormat || readingFormat ? format : "raw",
       targetLanguage: translationLanguage }); }
     catch { console.error("下载已发送，但未能保存下载记录。请检查磁盘空间。"); }
   });
   res.writeHead(200, {
-    "Content-Type": readingFormat || translationFormat ? "text/markdown; charset=utf-8" : "text/plain; charset=utf-8",
+    "Content-Type": pdfFormat ? "application/pdf" : readingFormat || translationFormat ? "text/markdown; charset=utf-8" : "text/plain; charset=utf-8",
     "Content-Disposition": `attachment; filename="${encodeURIComponent(fileName)}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
     ...(!SERVER_MODE ? { "Access-Control-Allow-Origin": "*" } : {})
   });

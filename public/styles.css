@@ -788,6 +788,15 @@ li[data-kind="running"] {
   opacity: 0.48;
 }
 
+.transcript-panel [data-download-pdf] {
+  background: var(--accent-strong);
+  color: white;
+}
+
+.transcript-panel [data-download-pdf]:hover:not(:disabled) {
+  background: var(--accent);
+}
+
 .transcript-tabs {
   display: flex;
   flex-wrap: wrap;

@@ -4,6 +4,7 @@ assets/icon.iconset
 .env
 tmp
 jobs
+/output/pdf/
 .DS_Store
 .qoder
 

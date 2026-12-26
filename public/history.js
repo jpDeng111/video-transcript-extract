@@ -87,12 +87,29 @@
     if (format && format !== "raw") params.set("format", format);
     if (record.targetLanguage) params.set("targetLanguage", record.targetLanguage);
     link.href = `/api/download?${params}`; link.textContent = label; link.className = "history-action";
-    link.addEventListener("click", () => setTimeout(() => load(true), 1500));
+    if (format === "pdf" || format === "raw-pdf") {
+      link.addEventListener("click", async event => {
+        event.preventDefault();
+        if (link.getAttribute("aria-busy") === "true") return;
+        link.setAttribute("aria-busy", "true");
+        link.textContent = t("正在排版…", "Preparing PDF…");
+        try {
+          await savePdf(params);
+          load(true);
+        } catch (error) {
+          q("feedback").textContent = ui(error.message);
+        } finally {
+          link.removeAttribute("aria-busy");
+          link.textContent = label;
+        }
+      });
+    } else link.addEventListener("click", () => setTimeout(() => load(true), 1500));
     return link;
   }
   function renderRecords() {
     const states = { complete: t("已完成", "Complete"), failed: t("失败", "Failed"), cancelled: t("已停止", "Stopped"), stopped: t("已停止", "Stopped"), queued: t("等待中", "Queued"), resolving: t("解析中", "Resolving"), running: t("处理中", "Running"), transcribing: t("转写中", "Transcribing"), downloading: t("下载中", "Downloading") };
-    const formats = { raw: t("原文 · TXT", "Transcript · TXT"), reading: t("阅读版 · Markdown", "Reading · Markdown"), translation: t("译文 · Markdown", "Translation · Markdown"), bilingual: t("双语 · Markdown", "Bilingual · Markdown") };
+    const formats = { pdf: t("阅读版 PDF", "Reading PDF"), "raw-pdf": t("逐字稿 PDF", "Transcript PDF"),
+      raw: t("原文 · TXT", "Transcript · TXT"), reading: t("阅读版 · Markdown", "Reading · Markdown"), translation: t("译文 · Markdown", "Translation · Markdown"), bilingual: t("双语 · Markdown", "Bilingual · Markdown") };
     const rows = data.records.map(record => {
       const row = document.createElement("li"); row.className = "history-record"; row.dataset.historyRecord = record.id;
       const meta = document.createElement("div"); meta.className = "history-record-meta";

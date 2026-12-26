@@ -4,6 +4,11 @@ try { if (localStorage.getItem("interface-language") === "en") interfaceLanguage
 const uiTextSources = new Map();
 const uiAttributeSources = [];
 const englishUi = {
+  "导出 PDF": "Export PDF", "阅读版 PDF": "Reading PDF", "逐字稿 PDF": "Transcript PDF", "正在排版…": "Preparing PDF…",
+  "PDF 导出失败，请稍后重试。": "Could not export PDF. Please try again.",
+  "正在导出其他 PDF，请稍后重试。": "Another PDF is being prepared. Please try again shortly.",
+  "PDF 导出需要安装 Chromium 或 Chrome。": "PDF export requires Chromium or Chrome on the server.",
+  "PDF 导出失败，请检查浏览器与字体配置。": "PDF export failed. Check the server browser and fonts.",
   "视频转写问答": "Video transcript reader", "界面语言": "Interface language", "视频处理工作台": "Video workspace", "处理状态": "Processing status", "文稿视图": "Transcript views", "翻译进度": "Translation progress", "翻译显示方式": "Translation display mode",
   "音频、分段和文稿保存在本机": "Audio, segments, and transcripts are saved on this computer in", "。仅识别声音，不包含画面文字；平台没有独立音轨时会提取含声音的视频。": ". Only speech is transcribed; on-screen text is excluded. A video stream may be used when separate audio is unavailable.", "本地结果：": "Local result: ",
   "https://www.bilibili.com/video/BV... 或其他视频平台链接": "https://www.youtube.com/watch?v=... or another video URL", "每完成一个视频分段，这里会显示已经写入本地的文字。": "Saved text appears here as each audio segment is transcribed.", "例如：这期视频的核心观点是什么？": "For example: What are the main arguments in this video?",
@@ -135,6 +140,9 @@ const askButton = document.querySelector("[data-ask]");
 const answerOutput = document.querySelector("[data-answer]");
 const checkStatusButton = document.querySelector("[data-check-status]");
 const downloadButton = document.querySelector("[data-download]");
+const pdfButton = document.querySelector("[data-download-pdf]");
+const pdfError = document.querySelector("[data-pdf-error]");
+let exportingPdf = false;
 const summaryCompleted = document.querySelector("[data-summary-completed]");
 const summaryNext = document.querySelector("[data-summary-next]");
 const summaryStatus = document.querySelector("[data-summary-status]");
@@ -521,6 +529,7 @@ for (const tab of viewTabs) {
 }
 
 function resetDocument() {
+  pdfError.hidden = true;
   const taskHeading = document.querySelector("[data-current-task]");
   if (taskHeading) taskHeading.hidden = true;
   documentVersion += 1;
@@ -673,6 +682,8 @@ function renderReadingState() {
     : readingStatus === "failed" ? "重试主题整理" : "生成主题阅读");
   const hasTarget = Boolean(activeJobId || documentUrl);
   downloadButton.disabled = !transcriptComplete || !hasTarget;
+  pdfButton.disabled = exportingPdf || downloadButton.disabled;
+  setUiText(pdfButton, exportingPdf ? "正在排版…" : ready ? "阅读版 PDF" : transcriptComplete ? "逐字稿 PDF" : "导出 PDF");
   readingDownloadButton.disabled = !ready || !hasTarget;
 }
 
@@ -1978,6 +1989,42 @@ function setAskBusy(isBusy) {
   questionInput.disabled = isBusy;
   setUiText(askButton, isBusy ? "思考中..." : "提问");
 }
+
+async function savePdf(params) {
+  params.set("lang", interfaceLanguage);
+  const response = await fetch(`/api/download?${params}`);
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.error || "PDF 导出失败，请稍后重试。");
+  }
+  const filename = response.headers.get("Content-Disposition")?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  const link = document.createElement("a");
+  link.download = filename ? decodeURIComponent(filename) : "transcript.pdf";
+  link.href = URL.createObjectURL(await response.blob());
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+
+pdfButton.addEventListener("click", async () => {
+  syncDocumentUrl();
+  if (pdfButton.disabled || !(activeJobId || documentUrl)) return;
+  const params = new URLSearchParams(activeJobId ? { jobId: activeJobId } : { url: documentUrl });
+  params.set("format", readingStatus === "ready" && reading ? "pdf" : "raw-pdf");
+  const version = documentVersion;
+  exportingPdf = true;
+  pdfError.hidden = true;
+  renderReadingState();
+  try {
+    await savePdf(params);
+  } catch (error) {
+    if (version !== documentVersion) return;
+    setUiText(pdfError, error.message || "PDF 导出失败，请稍后重试。");
+    pdfError.hidden = false;
+  } finally {
+    exportingPdf = false;
+    renderReadingState();
+  }
+});
 
 function downloadDocument(format) {
   syncDocumentUrl();
