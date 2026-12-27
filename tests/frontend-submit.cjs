@@ -33,7 +33,7 @@ function makeReading(title = "从信息到理解：保留原文的主题阅读")
     sections: [
       { id: "topic-1", title: "先建立整体脉络", keyPoints: ["从概览进入具体主题。"], paragraphs: ["我们常常收集了很多信息，却很少留出时间去理解。先看整体，再按主题回到原文，是一种更从容的阅读方式。", "主题并不替代原文。它只是让我们知道，这段讨论在回答什么问题。"] },
       { id: "topic-2", title: "把重点放回语境", keyPoints: ["观点与例子应当一起阅读。"], paragraphs: ["如果只留下结论，就可能错过说话者的前提。这里保留原始段落，方便我们核对与重读。", "我们可以先读重点，再回到完整的逐字稿，确认没有忽略重要细节。"] },
-      { id: "topic-3", title: "让阅读成为下一步行动", keyPoints: ["保存阅读版，也保留原始记录。"], paragraphs: ["最终，我们希望把理解带回自己的工作和生活。不同版本的文稿服务于不同目的，原文始终独立保留。"] }
+      { id: "topic-3", title: "让阅读成为下一步行动", keyPoints: ["保存阅读版，也保留原始记录。"], paragraphs: ["最终，我们希望把理解带回自己的工作和生活。不同版本的文稿服务于不同目的，原文始终独立保留。", FULL_TRANSCRIPT.slice(0, 420)] }
     ],
     generatedAt: "2026-10-05T12:00:00.000Z"
   };
@@ -93,6 +93,7 @@ const server = http.createServer((req, res) => {
   const files = {
     "/": ["public/index.html", "text/html"],
     "/app.js": ["public/app.js", "application/javascript"],
+    "/mind-map.js": ["public/mind-map.js", "application/javascript"],
     "/answer-markdown.js": ["public/answer-markdown.js", "application/javascript"],
     "/styles.css": ["public/styles.css", "text/css"]
   };
@@ -334,6 +335,17 @@ async function testReading(desktop) {
   assert.equal(safe.executed, false);
   assert(safe.text.includes(HOSTILE));
   assert.deepEqual(safe.anchors, ["#reading-topic-1", "#reading-topic-2", "#reading-topic-3"]);
+  await click('[data-view="mind-map"]');
+  assert.equal(await js("document.querySelectorAll('#mind-map-view [data-topic]').length"), 3);
+  await click("[data-map-toggle]");
+  assert.equal(await js("document.querySelectorAll('#mind-map-view svg :is(img,script,iframe,foreignObject)').length"), 0);
+  assert.equal(await js("window.modelHtmlExecuted === true"), false);
+  assert.equal(await js("document.querySelector('#mind-map-view [data-topic]').getAttribute('aria-expanded')"), "true");
+  await click("[data-map-large]");
+  assert.equal(await js("document.querySelector('.map-dialog').open"), true);
+  await js("document.querySelectorAll('.map-dialog g[role=button]:not([data-topic])')[1].dispatchEvent(new MouseEvent('click'))");
+  await waitFor("document.activeElement.id === 'reading-topic-2'", "map opens the correct original section");
+  assert.equal(await js("document.querySelector('.map-dialog').open"), false);
   await click('[data-reading-toc] a[href="#reading-topic-2"]');
   await waitFor("document.activeElement.id === 'reading-topic-2'");
   await waitFor("Math.abs(document.querySelector('#reading-topic-2').getBoundingClientRect().top - 30) < 5", "TOC scroll target");
@@ -356,6 +368,7 @@ async function testReading(desktop) {
 
   await changeUrl(HISTORY_URL, "change");
   assertCleared(await state());
+  assert.equal(await js("document.querySelector('#mind-map-view svg') === null"), true);
   await loadHistory();
   result = await state();
   assert.equal(result.transcript, FULL_TRANSCRIPT);
@@ -366,8 +379,11 @@ async function testReading(desktop) {
   const statusBefore = result.status;
   const notifyStart = notifications.length;
   readingMode = "failure";
-  await click("[data-generate-reading]");
+  await click('[data-view="mind-map"]');
+  await click("[data-map-generate]");
   await waitFor("document.querySelector('[data-reading-state]').dataset.state === 'failed'");
+  assert.equal(await js("document.querySelector('[data-map-generate]').textContent"), "重试主题整理");
+  await click('[data-view="reading"]');
   result = await state();
   assert.match(result.error, /模拟整理服务失败/);
   assert.equal(result.status, statusBefore, "reading errors must not replace transcription status");
@@ -393,14 +409,31 @@ async function testReading(desktop) {
   await waitFor("document.querySelector('[data-reading-state]').dataset.state === 'ready'");
   assert.equal((await state()).transcript, FULL_TRANSCRIPT);
   await assertDownload("[data-download-reading]", { jobId: HISTORY_JOB, format: "reading" });
-  await js("document.querySelector('[data-question]').value = '这期视频的核心观点是什么？'");
+  await click("[data-suggestions] button");
+  assert.equal(await js("document.querySelector('[data-question]').value"), "这期视频的核心观点是什么？");
   await click("[data-ask]");
   await waitFor("document.querySelector('[data-answer]').textContent.includes('模拟回答')");
   assert.equal(await js("document.querySelector('[data-answer] strong')?.textContent"), "主题帮助阅读", "JSON answers render Markdown");
   assert.equal(requests.filter(req => req.pathname === "/api/ask").at(-1).body.jobId, HISTORY_JOB);
+  assert.equal(await js("document.querySelector('[data-question]').value"), "");
+  await click("[data-show-status]");
+  assert(await js("document.querySelector('.status-panel').offsetWidth>0"));
+  await click("[data-show-chat]");
+  await click("[data-sidebar-close]");
+  assert(await js("document.querySelector('[data-sidebar]').hidden && !document.querySelector('[data-qa-launch]').hidden"));
+  await click("[data-qa-launch]");
   askMode = "stream";
-  await click("[data-ask]");
+  await js(`(() => {
+    const input = document.querySelector('[data-question]');
+    input.value = '能否举例？';
+    input.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',isComposing:true}));
+    input.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',shiftKey:true}));
+    if (input.value !== '能否举例？') throw Error("Unexpected premature submit");
+    input.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter'}));
+  })()`);
   await waitFor("document.querySelector('[data-answer]').textContent.includes('分段回答')");
+  assert.equal(requests.filter(req => req.pathname === "/api/ask").at(-1).body.history[0].question, "这期视频的核心观点是什么？");
+  assert.equal(await js("document.querySelectorAll('.qa-turn').length"), 2);
   assert.equal(await js("document.querySelector('[data-answer] strong')?.textContent"), "分段回答", "streamed answer renders Markdown before completion");
   assert.equal(await js("document.querySelector('[data-ask]').disabled"), true, "answer visible before stream completes");
   assert.equal(await js("document.querySelector('[data-answer] img') !== null"), false, "streamed model content remains text");
@@ -425,14 +458,18 @@ async function testReading(desktop) {
     width: 390, height: 844, deviceScaleFactor: 1, mobile: false
   });
   await settleResponses();
+  await click("[data-qa-launch]");
+  assert(await js("document.querySelector('[data-qa-drawer]').open"));
   await js("document.querySelector('[data-answer]').scrollIntoView()");
   await settleResponses();
   assert.equal(await js("document.documentElement.scrollWidth > innerWidth"), false, "Markdown code and tables must not overflow narrow screens");
   const mobileAnswer = await win.webContents.debugger.sendCommand("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
   fs.writeFileSync(path.join(tempRoot, `frontend-answer-${mode}-mobile.png`), Buffer.from(mobileAnswer.data, "base64"));
+  await click("[data-drawer-close]");
   await win.webContents.debugger.sendCommand("Emulation.clearDeviceMetricsOverride");
   win.webContents.debugger.detach();
   await settleResponses();
+  await js("document.querySelector('[data-question]').value = '第三个问题'");
   await click("[data-ask]");
   await waitFor("document.querySelector('[data-answer]').textContent.includes('分段回答')");
   askControl.interrupt();
@@ -444,14 +481,14 @@ async function testReading(desktop) {
   await win.webContents.executeJavaScript("document.querySelector('.transcript-panel').scrollIntoView()");
   await settleResponses();
   fs.writeFileSync(path.join(tempRoot, `frontend-reading-${mode}.png`), (await win.webContents.capturePage()).toPNG());
-  const besideStatus = await js(`(() => {
+  const besideChat = await js(`(() => {
     const panel = document.querySelector('.transcript-panel').getBoundingClientRect();
     const workspace = document.querySelector('.workspace').getBoundingClientRect();
-    const status = document.querySelector('.status-panel').getBoundingClientRect();
+    const status = document.querySelector('[data-sidebar]').getBoundingClientRect();
     return Math.abs(panel.left - workspace.left) < 2 && panel.right <= status.left
-      && Math.abs(panel.top - status.top) < 2;
+      && Math.abs(panel.top - status.top) <= 18 && !document.querySelector("#qa-chat").hidden;
   })()`);
-  assert(besideStatus, "saved transcript must occupy the left column beside status");
+  assert(besideChat, "saved transcript must occupy the left column beside the chat");
   await js("document.querySelector('.reading-layout').scrollIntoView()");
   await settleResponses();
   const desktopToc = await js(`(() => {
@@ -461,6 +498,7 @@ async function testReading(desktop) {
     return { right: bounds.left >= sections.right, sticky: getComputedStyle(toc).position === 'sticky',
       overflow: document.documentElement.scrollWidth > innerWidth };
   })()`);
+  assert(await js("document.querySelector('[data-sidebar]').getBoundingClientRect().top <= 18 && document.querySelector('[data-ask]').getBoundingClientRect().bottom <= innerHeight"));
   assert.equal(desktopToc.right, true, "chapter directory must sit to the right of the reading text");
   assert.equal(desktopToc.sticky, true, "chapter directory must remain available while reading");
   assert.equal(desktopToc.overflow, false);
@@ -482,7 +520,7 @@ async function testReading(desktop) {
   fs.writeFileSync(path.join(tempRoot, `frontend-reading-${mode}-mobile-topics.png`), (await win.webContents.capturePage()).toPNG());
   win.setSize(1100, 800);
   await settleResponses();
-  pass("saved transcript beside status, right sticky chapter directory and narrow-screen stacked layout");
+  pass("saved transcript beside chat, right sticky chapter directory and narrow-screen stacked layout");
 
   // Exercise URL fallback for both download formats, then generation without an ID.
   historyData = { ...jobFixture(), id: undefined, reading: makeReading(), readingStatus: "ready" };
@@ -1329,6 +1367,10 @@ async function main() {
         ...(desktop ? { preload: path.join(root, "electron/preload.js") } : {})
       }
     });
+    if (desktop) {
+      require(path.join(root, "electron/export-files")).registerExports(win.webContents, baseUrl, app.getPath("userData"), "test-exports");
+      require(path.join(root, "electron/cloud")).registerCloud(win.webContents, baseUrl);
+    }
     startupErrors.length = 0;
     win.webContents.on("console-message", event => {
       if (event.level === "error") startupErrors.push(event.message);

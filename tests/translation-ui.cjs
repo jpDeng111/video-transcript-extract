@@ -43,6 +43,7 @@ const server = http.createServer((req, res) => {
     return res.end(fs.readFileSync(require.resolve('markdown-it/browser')));
   }
   const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/styles.css': ['styles.css', 'text/css'],
+    '/mind-map.js': ['mind-map.js', 'text/javascript'],
     '/answer-markdown.js': ['answer-markdown.js', 'text/javascript'] };
   if (files[pathname]) {
     res.writeHead(200, { 'Content-Type': files[pathname][1] + '; charset=utf-8' });
@@ -148,7 +149,8 @@ function finish(code, error) {
   await js(`document.querySelector('[data-question]').value='What did the speaker say?';document.querySelector('[data-qa-form]').requestSubmit()`);
   await wait(`document.querySelector('[data-answer]').textContent.startsWith('Original-answer ')`);
   const questionRequest = requests.findLast(request => request.pathname === '/api/ask');
-  assert.deepEqual(Object.keys(questionRequest.data).sort(), ['jobId', 'question', 'stream', 'url']);
+  assert.deepEqual(Object.keys(questionRequest.data).sort(), ['history', 'jobId', 'question', 'stream', 'url']);
+  assert.deepEqual(questionRequest.data.history, [], 'first question must not include translated text or another document’s chat');
   assert.equal(questionRequest.data.stream, true);
   assert.equal(questionRequest.data.jobId, tasks[0].jobId);
 

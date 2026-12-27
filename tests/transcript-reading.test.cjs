@@ -60,6 +60,16 @@ function decodeEntities(text) {
     (match, entity) => entities[entity] || String.fromCharCode(Number(entity.slice(1))));
 }
 
+test('optional library tags are safe, bounded and do not cause model retries', async () => {
+  let calls = 0;
+  const result = await makeReading('一段关于 AI 的文稿。', { requestModel: async messages => {
+    calls++;
+    return JSON.stringify({ ...validResponse(payloadFrom(messages)), tags: [' AI ', 'ai', 9, '<script>', 'x'.repeat(26), 'LLM', '自然语言处理'] });
+  }});
+  assert.deepEqual(result.tags, ['ai', 'LLM', '自然语言处理']);
+  assert.equal(calls, 1);
+});
+
 test('hash uses SHA-256 of the trimmed original transcript, including chunk markers', () => {
   const source = ' \r\n## Chunk 1\r\n说话人：原文。\n ';
   assert.equal(getTranscriptHash(source), createHash('sha256').update(source.trim()).digest('hex'));

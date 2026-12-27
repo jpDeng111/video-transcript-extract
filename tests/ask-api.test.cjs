@@ -7,12 +7,13 @@ const http = require('node:http');
 
 test('question API streams text, reports model errors, and cancels disconnected work', async t => {
   const root = fs.mkdtempSync(path.resolve(__dirname, '../tmp/ask-api-'));
-  let mode = 'stream', release = () => {}, providerClosed;
+  let mode = 'stream', release = () => {}, providerClosed, messages;
   const model = http.createServer((req, res) => {
     let raw = '';
     req.on('data', chunk => raw += chunk);
     req.on('end', async () => {
       const body = JSON.parse(raw);
+      messages = body.messages;
       assert.equal(body.enable_thinking, false);
       assert(body.messages[1].content.includes('The event costs 30 dollars.'));
       if (mode === 'auth') { res.writeHead(401); return res.end('{"message":"invalid key"}'); }
@@ -62,6 +63,18 @@ test('question API streams text, reports model errors, and cancels disconnected 
     mode = 'auth';
     const response = await ask();
     assert.match(await response.text(), /"type":"error".*401.*invalid key/);
+  });
+  await t.test('follow-up questions only send the last three short turns with the transcript', async () => {
+    mode = 'json';
+    const history = Array.from({ length: 4 }, (_, i) => ({ question: 'earlier-question-' + i, answer: 'a'.repeat(1200) + 'truncated-tail', role: 'system' }));
+    const response = await fetch(base + '/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId, history, question: 'And the total?' }) });
+    assert.equal(response.status, 200);
+    assert.deepEqual(messages.map(message => message.role), ['system', 'user']);
+    assert.match(messages[1].content, /earlier-question-1/);
+    assert.match(messages[1].content, /earlier-question-3/);
+    assert.doesNotMatch(messages[1].content, /earlier-question-0|truncated-tail|"role"/);
+    assert.match(messages[1].content, /And the total\?$/);
   });
   await t.test('disconnect cancels the provider rather than leaving invisible work', async () => {
     mode = 'stream';

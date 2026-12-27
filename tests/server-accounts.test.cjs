@@ -122,6 +122,9 @@ test('multi-user HTTP service isolates all job routes and runs one persistent ba
     assert.equal(videos.totalRecords, 1);
     assert.equal(videos.records[0].jobId, seeded[index].id);
     assert(!JSON.stringify(videos).includes(seeded[1-index].id));
+    const library = await (await get('/api/history?kind=library', user.cookie)).json();
+    assert.deepEqual(library.records.map(record => record.jobId), [seeded[index].id]);
+    assert(!JSON.stringify(library).includes(seeded[1-index].id));
     const files = await (await get('/api/history?kind=files&timezone=Asia/Shanghai', user.cookie)).json();
     assert.equal(files.totalRecords, 1, 'foreign and failed downloads never add export history');
     assert.equal(files.records[0].jobId, seeded[index].id);
@@ -132,6 +135,7 @@ test('multi-user HTTP service isolates all job routes and runs one persistent ba
     assert.equal(again.totalRecords, 1, 'reading history never creates download events');
   }
   assert.equal((await (await get(`/api/history?kind=videos&userId=${alice.id}`, owner.cookie)).json()).totalRecords, 0);
+  assert.equal((await (await get(`/api/history?kind=library&userId=${alice.id}`, owner.cookie)).json()).selectedCount, 0);
   assert.equal((await get('/api/history?date=2026-02-29', alice.cookie)).status, 400);
   assert.equal((await get('/api/history?kind=other', alice.cookie)).status, 400);
   assert.equal((await post('/api/queue', { url: videoUrl }, alice.cookie)).status, 200);

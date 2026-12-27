@@ -1,7 +1,9 @@
 const fs = require("fs");
 const path = require("path");
 const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, shell } = require("electron");
+const { exportRoot, registerExports } = require("./export-files");
 
+const { IS_MAS } = require("../lib/runtime");
 const APP_NAME = "视频转写问答";
 let mainWindow = null;
 let serverInfo = null;
@@ -93,6 +95,8 @@ function createWindow(url) {
     }
   });
 
+  if (!IS_MAS) require("./cloud").registerCloud(mainWindow.webContents, url);
+  registerExports(mainWindow.webContents, url, app.getPath("downloads"), APP_NAME);
   mainWindow.loadURL(url);
 
   mainWindow.webContents.setWindowOpenHandler(({ url: nextUrl }) => {
@@ -160,6 +164,18 @@ function buildMenu() {
         {
           label: "打开配置目录",
           click: () => shell.openPath(userDataDir)
+        },
+        {
+          label: "打开下载目录",
+          click: async () => {
+            try {
+              const folder = await exportRoot(app.getPath("downloads"), APP_NAME);
+              const error = await shell.openPath(folder);
+              if (error) throw new Error(error);
+            } catch (error) {
+              dialog.showErrorBox("无法打开下载目录", error.message);
+            }
+          }
         },
         {
           label: "打开文稿目录",

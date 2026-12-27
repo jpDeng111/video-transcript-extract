@@ -4,13 +4,13 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>视频转写问答</title>
-    <link rel="stylesheet" href="/styles.css?v=pdf-v1">
+    <link rel="stylesheet" href="/styles.css?v=sidebar-1">
   </head>
   <body>
     <main class="shell">
       <section class="account-bar" data-account-bar hidden aria-label="我的账号">
         <div><span class="eyebrow" data-account-role></span><strong data-account-name></strong><small data-account-usage></small></div>
-        <div class="account-actions"><button class="secondary-button" data-password-open type="button">修改密码</button><button class="secondary-button" data-logout type="button">退出登录</button></div>
+        <div class="account-actions"><button data-wallet-open hidden type="button">转写积分</button><button class="secondary-button" data-password-open type="button">修改密码</button><button class="secondary-button" data-logout type="button">退出登录</button></div>
         <p class="auth-message" data-account-notice role="status" aria-live="polite"></p>
       </section>
       <details class="panel admin-panel" data-admin-panel hidden>
@@ -20,9 +20,12 @@
         <ul class="admin-users" data-admin-users></ul>
       </details>
       <section class="hero">
-        <label class="interface-language" for="interface-language"><span data-ui>界面语言</span>
+        <div class="workspace-switch">
+          <button type="button" class="secondary-button" data-cloud-open hidden>打开云端工作区 ↗</button>
+          <label class="interface-language" for="interface-language"><span data-ui>界面语言</span>
           <select id="interface-language" data-interface-language aria-label="界面语言"><option value="zh-CN">中文</option><option value="en">English</option></select>
-        </label>
+          </label>
+        </div>
         <p class="eyebrow">Video transcript QA</p>
         <h1 data-ui>视频转写问答</h1>
         <p class="lede" data-ui>输入视频链接（B 站、YouTube、抖音等），优先提取音频并按段识别口播。文稿生成后，可以直接围绕内容提问。</p>
@@ -42,13 +45,24 @@
 
         <section class="panel history-panel" data-history-panel aria-labelledby="history-heading">
           <div class="history-heading">
-            <div><p class="eyebrow">YOUR LIBRARY</p><h2 id="history-heading" data-ui>下载记录</h2></div>
+            <div><p class="eyebrow">YOUR LIBRARY</p><h2 id="history-heading">我的资料库</h2></div>
             <div class="history-kind" role="group" aria-label="记录类型">
-              <button type="button" data-history-kind="videos" aria-pressed="true">视频记录</button>
+              <button type="button" data-history-kind="videos" aria-pressed="true">按日期</button>
+              <button type="button" data-history-kind="library" aria-pressed="false">主题与标签</button>
               <button type="button" data-history-kind="files" aria-pressed="false">文稿下载</button>
             </div>
           </div>
           <div class="history-layout">
+            <div class="library-filters" data-history-filters hidden>
+              <label><span data-history-search-label>搜索文稿</span>
+                <input type="search" data-history-search maxlength="100" autocomplete="off">
+              </label>
+              <h3 data-history-topic-label>主题</h3>
+              <div class="library-chips" data-history-topics></div>
+              <label><span data-history-tag-label>标签</span>
+                <select data-history-tag></select>
+              </label>
+            </div>
             <div class="history-calendar">
               <div class="history-stats"><div><strong data-history-total>—</strong><span data-history-total-label>个视频记录</span></div><div><strong data-history-days>—</strong><span data-history-days-label>天有记录</span></div></div>
               <div class="history-month-nav"><button type="button" data-history-prev aria-label="上个月">‹</button><label><span class="history-sr-only">选择月份</span><input type="month" data-history-month aria-label="选择月份"></label><button type="button" data-history-next aria-label="下个月">›</button></div>
@@ -58,6 +72,10 @@
               <p class="history-calendar-hint" data-history-hover aria-live="polite">点击日期，查看当天记录。</p>
             </div>
             <div class="history-results">
+              <div class="history-date-heading" data-history-library-header hidden>
+                <h3 data-history-library-title></h3>
+                <button type="button" class="history-action" data-history-clear>清除筛选</button>
+              </div>
               <div class="history-date-heading"><div><p class="eyebrow" data-history-selected-label>所选日期</p><h3 data-history-selected-date></h3></div><div class="history-date-controls"><label><span class="history-sr-only">选择日期</span><input type="date" data-history-date aria-label="选择日期"></label><button type="button" class="secondary-button" data-history-today>今天</button></div></div>
               <p class="hint" data-history-description>按视频添加时间归档，可打开已保存的文稿。</p>
               <p class="history-feedback" data-history-feedback role="status" aria-live="polite">正在读取记录…</p>
@@ -87,44 +105,85 @@
           <ol class="batch-video-list" data-batch-list></ol>
         </section>
 
-        <section class="panel status-panel" aria-label="处理状态" data-status-panel data-status-kind="idle">
-          <h2 data-current-task hidden></h2>
-          <div class="status-row">
-            <span data-status data-ui>等待提交视频链接。</span>
-            <span class="status-dot" aria-hidden="true"></span>
-          </div>
-          <div class="progress-readout">
-            <div><p class="progress-label" data-progress-label data-ui>总进度 · 估算</p><div class="progress-number"><span data-progress-percent>0</span><span class="percent-sign">%</span></div></div>
-            <div class="progress-context"><strong data-progress-stage data-ui>等待开始</strong><span data-progress-elapsed data-ui>已等待 00:00</span><span data-progress-eta hidden></span></div>
-          </div>
-          <div class="progress" role="progressbar" aria-label="总进度 · 估算" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-describedby="progress-note">
-            <span data-progress></span>
-          </div>
-          <p class="progress-detail" data-progress-detail data-ui>各阶段加权估算，非实际完成比例。</p>
-          <p id="progress-note" class="progress-note" data-progress-note data-ui>真实分段完成数会单独显示；仅任务结束后到达 100%。</p>
-          <dl class="job-summary" data-job-summary>
-            <div>
-              <dt data-ui>已完成</dt>
-              <dd data-summary-completed>0/0</dd>
+        <aside class="panel reader-sidebar" data-sidebar aria-label="文稿侧栏">
+          <div class="sidebar-toolbar">
+            <div class="sidebar-switch">
+              <button type="button" data-show-chat aria-controls="qa-chat" aria-pressed="false" data-ui>文稿问答</button>
+              <button type="button" data-show-status aria-controls="qa-progress" aria-pressed="true" data-ui>处理状态</button>
             </div>
-            <div>
-              <dt data-ui>下次继续</dt>
-              <dd data-summary-next data-ui>尚未开始</dd>
+            <button class="sidebar-close" type="button" data-sidebar-close aria-label="收起侧栏">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16m-6-11 3 3-3 3"/></svg>
+            </button>
+          </div>
+          <div id="qa-progress">
+            <section class="status-panel" aria-label="处理状态" data-status-panel data-status-kind="idle">
+              <h2 data-current-task hidden></h2>
+              <div class="status-row">
+                <span data-status data-ui>等待提交视频链接。</span>
+                <span class="status-dot" aria-hidden="true"></span>
+              </div>
+              <div class="progress-readout">
+                <div><p class="progress-label" data-progress-label data-ui>总进度 · 估算</p><div class="progress-number"><span data-progress-percent>0</span><span class="percent-sign">%</span></div></div>
+                <div class="progress-context"><strong data-progress-stage data-ui>等待开始</strong><span data-progress-elapsed data-ui>已等待 00:00</span><span data-progress-eta hidden></span></div>
+              </div>
+              <div class="progress" role="progressbar" aria-label="总进度 · 估算" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-describedby="progress-note">
+                <span data-progress></span>
+              </div>
+              <p class="progress-detail" data-progress-detail data-ui>各阶段加权估算，非实际完成比例。</p>
+              <p id="progress-note" class="progress-note" data-progress-note data-ui>真实分段完成数会单独显示；仅任务结束后到达 100%。</p>
+              <dl class="job-summary" data-job-summary>
+                <div>
+                  <dt data-ui>已完成</dt>
+                  <dd data-summary-completed>0/0</dd>
+                </div>
+                <div>
+                  <dt data-ui>下次继续</dt>
+                  <dd data-summary-next data-ui>尚未开始</dd>
+                </div>
+                <div>
+                  <dt data-ui>任务状态</dt>
+                  <dd data-summary-status data-ui>等待</dd>
+                </div>
+              </dl>
+              <p class="path-line"><span data-ui>本地结果：</span><span data-transcript-path data-ui>尚未生成</span></p>
+              <button class="stop-button" data-stop type="button" hidden data-ui>停止处理</button>
+            </section>
+            <section class="log-panel" aria-label="处理日志">
+              <div class="panel-heading">
+                <h2 data-ui>处理日志</h2>
+                <span data-ui>最近 8 条</span>
+              </div>
+              <ol data-log></ol>
+            </section>
+          </div>
+          <section class="qa-panel" id="qa-chat" aria-label="文稿问答" hidden>
+            <div class="qa-context">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8m-8 4h6"/></svg>
+              <span data-qa-source data-ui>基于当前文稿</span>
             </div>
-            <div>
-              <dt data-ui>任务状态</dt>
-              <dd data-summary-status data-ui>等待</dd>
+            <div class="qa-thread" tabindex="0" role="log" aria-label="对话记录" aria-relevant="additions" data-thread>
+              <div class="answer" data-answer data-ui>转写完成后，可以在这里提问。</div>
+              <div class="qa-suggestions" data-suggestions hidden>
+                <button type="button" data-ui>这期视频的核心观点是什么？</button>
+                <button type="button" data-ui>哪些例子支持这些观点？</button>
+                <button type="button" data-ui>有哪些可以实践的建议？</button>
+              </div>
             </div>
-          </dl>
-          <p class="path-line"><span data-ui>本地结果：</span><span data-transcript-path data-ui>尚未生成</span></p>
-          <button class="stop-button" data-stop type="button" hidden data-ui>停止处理</button>
-        </section>
-
+            <form data-qa-form>
+              <textarea data-question aria-label="输入问题" rows="2" placeholder="针对这份文稿提问…" required></textarea>
+              <div class="qa-actions">
+                <small data-ui>Shift + Enter 换行</small>
+                <button data-ask type="submit" data-ui>提问</button>
+              </div>
+            </form>
+          </section>
+        </aside>
         <section class="panel transcript-panel" aria-label="已保存文稿">
           <div class="panel-heading">
             <h2 data-ui>已保存文稿</h2>
             <div class="heading-actions">
-              <button class="secondary-button" data-download-pdf type="button" disabled data-ui>导出 PDF</button>
+              <button class="secondary-button" data-download-pdf type="button" disabled data-ui>下载 PDF</button>
+              <button class="secondary-button" data-download-map type="button" disabled data-ui>下载思维导图</button>
               <button class="secondary-button" data-download-reading type="button" disabled data-ui>下载阅读版 · Markdown</button>
               <button class="secondary-button" data-download type="button" disabled data-ui>下载原文</button>
             </div>
@@ -133,6 +192,7 @@
           <div class="transcript-tabs" role="tablist" aria-label="文稿视图">
             <button id="reading-tab" data-view="reading" type="button" role="tab" aria-selected="true" aria-controls="reading-view" data-ui>主题阅读</button>
             <button id="raw-tab" data-view="raw" type="button" role="tab" aria-selected="false" aria-controls="raw-view" tabindex="-1" data-ui>逐字稿</button>
+            <button id="mind-map-tab" data-view="mind-map" type="button" role="tab" aria-selected="false" aria-controls="mind-map-view" tabindex="-1" data-ui>思维导图</button>
             <button id="translation-tab" data-view="translation" type="button" role="tab" aria-selected="false" aria-controls="translation-view" tabindex="-1" data-ui>翻译</button>
           </div>
           <div id="reading-view" role="tabpanel" aria-labelledby="reading-tab" data-reading-view>
@@ -171,6 +231,22 @@
             </article>
           </div>
           <textarea id="raw-view" role="tabpanel" aria-labelledby="raw-tab" data-transcript readonly hidden placeholder="每完成一个视频分段，这里会显示已经写入本地的文字。"></textarea>
+          <div id="mind-map-view" role="tabpanel" aria-labelledby="mind-map-tab" hidden>
+            <div class="reading-state" data-map-empty>
+              <p role="status" data-map-message></p>
+              <button type="button" class="secondary-button" data-map-generate hidden></button>
+            </div>
+            <div class="map-board" hidden>
+              <div class="map-tools">
+                <button type="button" data-map-toggle></button>
+                <button type="button" data-map-large></button>
+                <button type="button" data-map-download></button>
+              </div>
+              <p class="map-hint" data-map-hint role="status"></p>
+              <div class="map-scroll" tabindex="0" role="region"></div>
+            </div>
+            <dialog class="map-dialog" aria-labelledby="mind-map-tab"></dialog>
+          </div>
           <div id="translation-view" role="tabpanel" aria-labelledby="translation-tab" data-translation-view hidden>
             <div class="translation-toolbar">
               <label for="translation-language"><span data-ui>翻译为</span>
@@ -209,28 +285,40 @@
             </article>
           </div>
         </section>
-
-        <section class="panel qa-panel" aria-label="文稿问答">
-          <form data-qa-form>
-            <div class="panel-heading">
-              <h2 data-ui>文稿问答</h2>
-              <span data-ui>基于当前 transcript.txt</span>
-            </div>
-            <textarea data-question placeholder="例如：这期视频的核心观点是什么？" required></textarea>
-            <button data-ask type="submit" data-ui>提问</button>
-          </form>
-          <div class="answer" data-answer>转写完成后，可以在这里提问。</div>
-        </section>
-
-        <section class="panel log-panel" aria-label="处理日志">
-          <div class="panel-heading">
-            <h2 data-ui>处理日志</h2>
-            <span data-ui>最近 8 条</span>
-          </div>
-          <ol data-log></ol>
-        </section>
       </section>
     </main>
+    <button class="qa-launch" type="button" data-qa-launch aria-controls="qa-chat" hidden>
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h7"/></svg>
+      <span data-ui>文稿问答</span>
+    </button>
+    <dialog class="qa-drawer" data-qa-drawer aria-labelledby="qa-drawer-title">
+      <header><h2 id="qa-drawer-title" data-ui>文稿问答</h2><button class="sidebar-close" type="button" data-drawer-close aria-label="关闭对话">×</button></header>
+    </dialog>
+    <div class="export-notice" role="status" popover="manual" data-export-notice></div>
+    <dialog class="panel password-dialog" data-cloud-dialog aria-labelledby="cloud-title">
+      <h2 id="cloud-title">云端工作区</h2>
+      <p class="hint">用网页版的账号登录，两端共用转写积分和云端文稿。本机工作区继续独立使用，不会上传已有文件。</p>
+      <form data-cloud-form>
+        <label>网页版地址<input name="address" type="url" placeholder="https://video.example.com" required></label>
+        <small class="hint">只连接可信站点。127.0.0.1 仅适用于这台电脑上运行的多用户服务。</small>
+        <div role="status" class="auth-message"></div>
+        <div class="account-actions"><button type="submit">打开并登录</button><button class="secondary-button" type="button" data-cloud-close>取消</button></div>
+      </form>
+    </dialog>
+    <dialog class="panel password-dialog wallet" data-wallet aria-labelledby="wallet-title">
+      <p class="eyebrow" data-wallet-mode></p>
+      <h2 id="wallet-title">转写积分</h2>
+      <p data-wallet-balance></p>
+      <div class="wallet-offer">
+        <strong data-wallet-offer></strong>
+        <p class="hint">一次购买，长期有效。1 积分可转写 1 分钟，按音频总时长向上取整到秒。网页和桌面云端工作区共用余额。</p>
+        <button type="button" data-wallet-buy hidden>用 PayPal 购买</button>
+      </div>
+      <p class="hint">转写前预留，生成文稿后扣除。转写失败或中途取消会释放预留积分。已有完整文稿无需重复扣费。每日任务和 AI 请求仍有上限。</p>
+      <p data-wallet-status class="auth-message" role="status" aria-live="polite"></p>
+      <ul data-wallet-orders></ul>
+      <div class="account-actions"><button type="button" data-wallet-refresh class="secondary-button">刷新余额</button><button type="button" data-wallet-close class="secondary-button">关闭</button></div>
+    </dialog>
     <dialog class="panel password-dialog" data-password-dialog aria-labelledby="password-title">
       <h2 id="password-title">修改密码</h2><p class="hint">修改后，所有已登录设备都会退出。</p>
       <form data-password-form>
@@ -240,11 +328,12 @@
         <div class="account-actions"><button type="submit">保存新密码</button><button class="secondary-button" type="button" data-password-close>取消</button></div>
       </form>
     </dialog>
-    <script src="/account.js?v=1"></script>
+    <script src="/account.js?v=credits-1"></script>
     <script src="/vendor/markdown-it.js?v=15.0.3"></script>
     <script src="/answer-markdown.js?v=1"></script>
-    <script src="/app.js?v=pdf-v1"></script>
+    <script src="/mind-map.js?v=3"></script>
+    <script src="/app.js?v=sidebar-1"></script>
     <script src="/history-calendar.js?v=1"></script>
-    <script src="/history.js?v=pdf-v1"></script>
+    <script src="/history.js?v=exports-v3"></script>
   </body>
 </html>

@@ -4,7 +4,18 @@ try { if (localStorage.getItem("interface-language") === "en") interfaceLanguage
 const uiTextSources = new Map();
 const uiAttributeSources = [];
 const englishUi = {
-  "导出 PDF": "Export PDF", "阅读版 PDF": "Reading PDF", "逐字稿 PDF": "Transcript PDF", "正在排版…": "Preparing PDF…",
+  "文稿侧栏": "Transcript sidebar", "收起侧栏": "Collapse sidebar", "对话记录": "Conversation",
+  "基于当前文稿": "Current transcript", "输入问题": "Question", "针对这份文稿提问…": "Ask about this transcript…",
+  "Shift + Enter 换行": "Shift + Enter for a new line", "关闭对话": "Close chat",
+  "这期视频的核心观点是什么？": "What are the main arguments?",
+  "哪些例子支持这些观点？": "What examples support these arguments?",
+  "有哪些可以实践的建议？": "What can I put into practice?",
+  "思维导图": "Mind map",
+  "下载 PDF": "Download PDF", "下载阅读版 PDF": "Download reading PDF", "下载逐字稿 PDF": "Download transcript PDF", "正在排版…": "Preparing PDF…",
+  "文稿下载失败，请稍后重试。": "Could not download the document. Try again.",
+  "下载思维导图": "Download mind map", "正在准备导图…": "Preparing map…",
+  "请打开文稿，生成主题阅读后再下载思维导图。": "Open the transcript and generate the reading view before downloading the mind map.",
+  "请先完成转写再导出 PDF。": "Finish transcription before downloading a PDF.",
   "PDF 导出失败，请稍后重试。": "Could not export PDF. Please try again.",
   "正在导出其他 PDF，请稍后重试。": "Another PDF is being prepared. Please try again shortly.",
   "PDF 导出需要安装 Chromium 或 Chrome。": "PDF export requires Chromium or Chrome on the server.",
@@ -141,6 +152,7 @@ const answerOutput = document.querySelector("[data-answer]");
 const checkStatusButton = document.querySelector("[data-check-status]");
 const downloadButton = document.querySelector("[data-download]");
 const pdfButton = document.querySelector("[data-download-pdf]");
+const mapButton = document.querySelector("[data-download-map]");
 const pdfError = document.querySelector("[data-pdf-error]");
 let exportingPdf = false;
 const summaryCompleted = document.querySelector("[data-summary-completed]");
@@ -164,6 +176,14 @@ const readingToc = document.querySelector("[data-reading-toc]");
 const readingSections = document.querySelector("[data-reading-sections]");
 const generateReadingButton = document.querySelector("[data-generate-reading]");
 const readingDownloadButton = document.querySelector("[data-download-reading]");
+const mindMap = createMindMap(document.getElementById("mind-map-view"), {
+  saveFile: saveExportFile,
+  generate: () => generateReadingButton.click(),
+  openTopic(index) {
+    selectTranscriptView("reading");
+    readingToc.querySelectorAll("a")[index]?.click();
+  }
+});
 const stopButton = document.querySelector("[data-stop]");
 const etaText = document.querySelector("[data-progress-eta]");
 const queuePanel = document.querySelector("[data-task-queue]");
@@ -503,9 +523,128 @@ function pollReadingProgress(target, requestId, { followResult = false } = {}) {
   schedule();
 }
 
+// A single conversation moves into a native modal on narrow screens.
+const sidebar = document.querySelector("[data-sidebar]");
+const chatPanel = document.querySelector("#qa-chat");
+const chatThread = document.querySelector("[data-thread]");
+const chatSource = document.querySelector("[data-qa-source]");
+const suggestions = document.querySelector("[data-suggestions]");
+const chatLaunch = document.querySelector("[data-qa-launch]");
+const chatDrawer = document.querySelector("[data-qa-drawer]");
+const chatTab = document.querySelector("[data-show-chat]");
+const statusTab = document.querySelector("[data-show-status]");
+const narrowReader = matchMedia("(max-width: 840px)");
+let showChat = false;
+let sidebarFolded = false;
+let qaReady = false;
+const recentTurns = [];
+
+function layoutSidebar() {
+  const mobile = narrowReader.matches;
+  if (!mobile && chatDrawer.open) chatDrawer.close();
+  const host = mobile ? chatDrawer : sidebar;
+  if (chatPanel.parentElement !== host) host.append(chatPanel);
+  sidebar.hidden = !mobile && sidebarFolded;
+  chatPanel.hidden = !mobile && !showChat;
+  document.querySelector("#qa-progress").hidden = !mobile && showChat;
+  chatTab.setAttribute("aria-pressed", String(showChat));
+  statusTab.setAttribute("aria-pressed", String(!showChat));
+  chatLaunch.hidden = mobile ? !qaReady && !qaHasQuestion : !sidebarFolded;
+}
+
+function showQuestions() {
+  sidebarFolded = false;
+  showChat = true;
+  layoutSidebar();
+  if (narrowReader.matches) {
+    if (!chatDrawer.open) chatDrawer.showModal();
+  } else {
+    const bounds = sidebar.getBoundingClientRect();
+    if (bounds.top >= innerHeight || bounds.bottom < 0) sidebar.scrollIntoView({ block: "start" });
+  }
+  questionInput.focus({ preventScroll: true });
+}
+
+function syncSidebar() {
+  // Polling the same job must never undo a user's tab or collapse choice.
+  if (qaReady !== transcriptComplete) {
+    qaReady = transcriptComplete;
+    showChat = qaReady;
+    layoutSidebar();
+  }
+  const title = reading?.title || document.querySelector("[data-current-task]").textContent;
+  if (title && qaReady) {
+    uiTextSources.delete(chatSource);
+    if (chatSource.textContent !== title) chatSource.textContent = title;
+    if (chatSource.title !== title) chatSource.title = title;
+  } else {
+    chatSource.removeAttribute("title");
+    setUiText(chatSource, "基于当前文稿");
+  }
+  suggestions.hidden = !qaReady || qaHasQuestion;
+}
+
+function resetChat() {
+  recentTurns.length = 0;
+  questionInput.value = "";
+  chatThread.replaceChildren(answerOutput, suggestions);
+  if (chatDrawer.open) chatDrawer.close();
+  sidebarFolded = false;
+  showChat = false;
+  qaReady = false;
+  layoutSidebar();
+}
+
+function beginTurn(question) {
+  if (qaHasQuestion) {
+    const previous = answerOutput.cloneNode(true);
+    previous.removeAttribute("data-answer");
+    answerOutput.replaceWith(previous);
+  }
+  qaHasQuestion = true;
+  suggestions.hidden = true;
+  const turn = document.createElement("div");
+  turn.className = "qa-turn";
+  turn.append(textElement("p", question, "qa-question"), answerOutput);
+  chatThread.append(turn);
+  questionInput.value = "";
+}
+
+function rememberTurn(question, answer) {
+  if (!answer) return;
+  recentTurns.push({ question: question.slice(0, 400), answer: answer.slice(0, 1200) });
+  if (recentTurns.length > 3) recentTurns.shift();
+}
+
+chatTab.addEventListener("click", showQuestions);
+chatLaunch.addEventListener("click", showQuestions);
+statusTab.addEventListener("click", () => { showChat = false; layoutSidebar(); });
+document.querySelector("[data-sidebar-close]").addEventListener("click", () => {
+  sidebarFolded = true;
+  layoutSidebar();
+  chatLaunch.focus({ preventScroll: true });
+});
+document.querySelector("[data-drawer-close]").addEventListener("click", () => chatDrawer.close());
+narrowReader.addEventListener("change", layoutSidebar);
+suggestions.addEventListener("click", event => {
+  const choice = event.target.closest("button");
+  if (!choice) return;
+  questionInput.value = choice.textContent;
+  questionInput.focus({ preventScroll: true });
+});
+questionInput.addEventListener("keydown", event => {
+  if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || event.shiftKey) return;
+  if (narrowReader.matches && !event.metaKey && !event.ctrlKey) return;
+  event.preventDefault();
+  if (!askButton.disabled && questionInput.value.trim()) qaForm.requestSubmit();
+});
+layoutSidebar();
+
 function selectTranscriptView(view) {
   readingView.hidden = view !== "reading";
+  mindMap.show(view === "mind-map");
   transcriptOutput.hidden = view !== "raw";
+  updatePdfButton();
   if (translationView) translationView.hidden = view !== "translation";
   for (const tab of viewTabs) {
     const selected = tab.dataset.view === view;
@@ -531,7 +670,7 @@ for (const tab of viewTabs) {
 function resetDocument() {
   pdfError.hidden = true;
   const taskHeading = document.querySelector("[data-current-task]");
-  if (taskHeading) taskHeading.hidden = true;
+  if (taskHeading) { taskHeading.hidden = true; taskHeading.textContent = ""; }
   documentVersion += 1;
   clearStopFallback();
   eta = null;
@@ -548,6 +687,7 @@ function resetDocument() {
   qaRequest?.abort();
   qaRequest = null;
   qaHasQuestion = false;
+  resetChat();
   clearAnswerRender();
   documentUrl = urlInput.value.trim();
   activeJobId = "";
@@ -661,7 +801,17 @@ function renderReadingDocument(document_ = reading) {
   }
 }
 
+function useReadingPdf() {
+  return transcriptOutput.hidden && readingStatus === "ready" && Boolean(reading);
+}
+
+function updatePdfButton() {
+  pdfButton.disabled = exportingPdf || downloadButton.disabled;
+  setUiText(pdfButton, exportingPdf ? "正在排版…" : useReadingPdf() ? "下载阅读版 PDF" : transcriptComplete ? "下载逐字稿 PDF" : "下载 PDF");
+}
+
 function renderReadingState() {
+  syncSidebar();
   const ready = readingStatus === "ready" && Boolean(reading);
   const generating = readingStatus === "generating" || (readingStatus === "ready" && !reading);
   const preview = generating && Boolean(readingPartial);
@@ -682,9 +832,12 @@ function renderReadingState() {
     : readingStatus === "failed" ? "重试主题整理" : "生成主题阅读");
   const hasTarget = Boolean(activeJobId || documentUrl);
   downloadButton.disabled = !transcriptComplete || !hasTarget;
-  pdfButton.disabled = exportingPdf || downloadButton.disabled;
-  setUiText(pdfButton, exportingPdf ? "正在排版…" : ready ? "阅读版 PDF" : transcriptComplete ? "逐字稿 PDF" : "导出 PDF");
+  updatePdfButton();
+  mapButton.disabled = !ready || !reading.sections?.length || !hasTarget;
   readingDownloadButton.disabled = !ready || !hasTarget;
+  mindMap.update(ready ? reading : preview ? readingPartial : null, {
+    generating, failed: readingStatus === "failed", transcriptComplete, english: interfaceLanguage === "en"
+  });
 }
 
 function applyReadingState(data) {
@@ -761,7 +914,7 @@ function completeDocument(event) {
   syncTranslationTarget();
   applyReadingState(event);
   if (readingProgress.get().running) readingProgress.finish(false);
-  selectTranscriptView("reading");
+  if (document.getElementById("mind-map-view").hidden) selectTranscriptView("reading");
 }
 
 generateReadingButton.addEventListener("click", async () => {
@@ -1043,7 +1196,7 @@ stopTranslationButton?.addEventListener("click", async () => {
 function downloadTranslation(format) {
   if (!translation || translationStatus !== "ready") return;
   const params = new URLSearchParams({ ...translationPayload(translationTarget()), format });
-  window.location.href = `/api/download?${params}`;
+  downloadText(params);
 }
 translationDownloadButton?.addEventListener("click", () => downloadTranslation("translation"));
 bilingualDownloadButton?.addEventListener("click", () => downloadTranslation("bilingual"));
@@ -1655,11 +1808,12 @@ qaForm.addEventListener("submit", async (event) => {
   const request = new AbortController();
   qaRequest?.abort();
   qaRequest = request;
-  qaHasQuestion = true;
+  beginTurn(question);
   setAskBusy(true);
   clearAnswerRender();
   delete answerOutput.dataset.format;
   setUiText(answerOutput, "正在根据文稿生成回答...");
+  chatThread.scrollTop = chatThread.scrollHeight;
   let partialAnswer = "";
 
   try {
@@ -1670,6 +1824,7 @@ qaForm.addEventListener("submit", async (event) => {
       },
       body: JSON.stringify({
         question,
+        history: recentTurns,
         url,
         jobId: activeJobId,
         stream: true
@@ -1688,7 +1843,8 @@ qaForm.addEventListener("submit", async (event) => {
         if (event.type === "answer-delta") { answer += event.text || ""; partialAnswer = answer; renderAnswerMarkdown(answer); }
         if (event.type === "answer-done") {
           completed = true;
-          renderAnswerMarkdown(event.answer || answer, true);
+          rememberTurn(question, event.answer || answer);
+          renderAnswerMarkdown(event.answer || answer || ui("没有生成回答。"), true);
           if (event.jobId && (!target.jobId || event.jobId === target.jobId)) activeJobId = event.jobId;
         }
       };
@@ -1716,10 +1872,12 @@ qaForm.addEventListener("submit", async (event) => {
     if (data.jobId && (!target.jobId || data.jobId === target.jobId)) {
       activeJobId = data.jobId;
     }
+    rememberTurn(question, data.answer);
     renderAnswerMarkdown(data.answer || ui("没有生成回答。"), true);
   } catch (error) {
     if (isCurrentTarget(target) && requestId === qaRequestId) {
       const message = ui(`提问失败：${error.message}`);
+      if (!questionInput.value) questionInput.value = question;
       if (partialAnswer) {
         renderAnswerMarkdown(partialAnswer, true);
         answerOutput.append(textElement("p", message, "answer-error"));
@@ -1839,8 +1997,10 @@ async function refreshTaskQueue(initial = false) {
     queuePanel.hidden = false;
     if (!queueSubmitting) setUiText(submitButton, "加入任务队列");
     const historyChanged = JSON.stringify(queueTasks.map(task => [task.id, task.state])) !== JSON.stringify(data.tasks.map(task => [task.id, task.state]));
+    // Keep focus and in-flight download buttons intact between unchanged polls.
+    const queueChanged = initial || JSON.stringify(queueTasks) !== JSON.stringify(data.tasks);
     queueTasks = data.tasks;
-    renderTaskQueue();
+    if (queueChanged) renderTaskQueue();
     if (historyChanged) document.dispatchEvent(new Event("history:refresh"));
     const selected = queueTasks.find(task => task.id === selectedQueueTask);
     if (selected && selected.url === urlInput.value.trim()) {
@@ -1918,6 +2078,12 @@ function renderTaskQueue() {
       activeJobId = task.jobId;
       await refreshTaskQueue();
     });
+    if (task.state === "complete") {
+      const feedback = exportFeedback();
+      content.append(feedback);
+      actions.append(savedExportButton(task.jobId, "pdf", "secondary-button", feedback),
+        savedExportButton(task.jobId, "map", "secondary-button", feedback));
+    }
     if (["queued", "resolving", "running"].includes(task.state)) button(task.state === "queued" ? "取消" : "停止", () => queueTaskAction(task, "cancel"));
     if (["failed", "cancelled"].includes(task.state)) button("继续处理", () => queueTaskAction(task, "retry"));
     row.append(actions);
@@ -1966,9 +2132,11 @@ function renderAnswerMarkdown(source, immediate = false) {
   uiTextSources.delete(answerOutput);
   const draw = () => {
     answerRenderFrame = null;
+    const atEnd = chatThread.scrollHeight - chatThread.scrollTop - chatThread.clientHeight < 48;
     answerOutput.dataset.format = "markdown";
     if (window.AnswerMarkdown) answerOutput.innerHTML = window.AnswerMarkdown.render(pendingAnswerMarkdown);
     else answerOutput.textContent = pendingAnswerMarkdown;
+    if (atEnd && !immediate) chatThread.scrollTop = chatThread.scrollHeight;
   };
   if (immediate) {
     if (answerRenderFrame !== null) cancelAnimationFrame(answerRenderFrame);
@@ -1986,43 +2154,126 @@ function setQaPrompt(message) {
 
 function setAskBusy(isBusy) {
   askButton.disabled = isBusy;
-  questionInput.disabled = isBusy;
+  chatThread.setAttribute("aria-busy", String(isBusy));
   setUiText(askButton, isBusy ? "思考中..." : "提问");
 }
 
-async function savePdf(params) {
-  params.set("lang", interfaceLanguage);
-  const response = await fetch(`/api/download?${params}`);
-  if (!response.ok) {
-    const result = await response.json().catch(() => ({}));
-    throw new Error(result.error || "PDF 导出失败，请稍后重试。");
+function exportFeedback() {
+  const message = document.createElement("p");
+  message.hidden = true;
+  message.className = "reading-error";
+  message.setAttribute("role", "alert");
+  return message;
+}
+
+// Export a saved job without switching the reader or interrupting an active question.
+function savedExportButton(jobId, format, className, feedback, label) {
+  const button = document.createElement("button");
+  const map = format === "map";
+  button.type = "button";
+  button.className = className;
+  button.dataset.export = format;
+  button.textContent = label || ui(map ? "下载思维导图" : "下载 PDF");
+  const original = button.textContent;
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    button.textContent = ui(map ? "正在准备导图…" : "正在排版…");
+    feedback.hidden = true;
+    try {
+      const params = new URLSearchParams({ jobId });
+      if (map) {
+        const response = await fetch(`/api/job?${params}`);
+        const job = await response.json();
+        if (!response.ok || job.id !== jobId || job.readingStatus !== "ready" || !job.reading?.sections?.length) {
+          throw new Error(job.error || "请打开文稿，生成主题阅读后再下载思维导图。");
+        }
+        await mindMap.save(job.reading);
+      } else {
+        params.set("format", format);
+        await fetchExport(params);
+      }
+    } catch (error) {
+      feedback.textContent = ui(error.message);
+      feedback.hidden = false;
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  });
+  return button;
+}
+
+let exportNoticeTimer;
+function showExportNotice(message, failed = false) {
+  const notice = document.querySelector("[data-export-notice]");
+  notice.textContent = message;
+  notice.classList.toggle("failed", failed);
+  if (!notice.matches(":popover-open")) notice.showPopover();
+  clearTimeout(exportNoticeTimer);
+  exportNoticeTimer = setTimeout(() => notice.hidePopover(), failed ? 8000 : 4500);
+}
+
+async function saveExportFile(title, filename, blob) {
+  if (window.desktopBridge?.saveExport) {
+    try {
+      const { folder, name } = await window.desktopBridge.saveExport(title, filename, await blob.arrayBuffer());
+      const prefix = interfaceLanguage === "en" ? "Saved to Downloads" : "已保存到下载";
+      showExportNotice(`${prefix} / 视频转写问答 / ${folder} / ${name}`);
+    } catch {
+      showExportNotice(interfaceLanguage === "en" ? "Could not save the file. Check Downloads permissions and free space."
+        : "保存失败，请检查下载目录权限、同名文件夹和磁盘空间。", true);
+    }
+    return;
   }
-  const filename = response.headers.get("Content-Disposition")?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
   const link = document.createElement("a");
-  link.download = filename ? decodeURIComponent(filename) : "transcript.pdf";
-  link.href = URL.createObjectURL(await response.blob());
+  link.download = filename;
+  link.href = URL.createObjectURL(blob);
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+
+async function fetchExport(params) {
+  const pdf = ["pdf", "raw-pdf"].includes(params.get("format"));
+  if (pdf) params.set("lang", interfaceLanguage);
+  const response = await fetch(`/api/download?${params}`);
+  const type = response.headers.get("Content-Type")?.split(";")[0];
+  if (!response.ok || !(pdf ? type === "application/pdf" : ["text/plain", "text/markdown"].includes(type))) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.error || (pdf ? "PDF 导出失败，请稍后重试。" : "文稿下载失败，请稍后重试。"));
+  }
+  const filename = response.headers.get("Content-Disposition")?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  const fallback = pdf ? "transcript.pdf" : type === "text/markdown" ? "reading.md" : "transcript.txt";
+  const title = decodeURIComponent(response.headers.get("X-Video-Title") || "未命名视频");
+  await saveExportFile(title, filename ? decodeURIComponent(filename) : fallback, await response.blob());
+  document.dispatchEvent(new Event("history:refresh"));
+}
+
+function downloadText(params) {
+  if (!window.desktopBridge?.saveExport) {
+    window.location.href = `/api/download?${params}`;
+    return;
+  }
+  fetchExport(params).catch(error => showExportNotice(ui(error.message), true));
 }
 
 pdfButton.addEventListener("click", async () => {
   syncDocumentUrl();
   if (pdfButton.disabled || !(activeJobId || documentUrl)) return;
   const params = new URLSearchParams(activeJobId ? { jobId: activeJobId } : { url: documentUrl });
-  params.set("format", readingStatus === "ready" && reading ? "pdf" : "raw-pdf");
+  params.set("format", useReadingPdf() ? "pdf" : "raw-pdf");
   const version = documentVersion;
   exportingPdf = true;
   pdfError.hidden = true;
-  renderReadingState();
+  updatePdfButton();
   try {
-    await savePdf(params);
+    await fetchExport(params);
   } catch (error) {
     if (version !== documentVersion) return;
     setUiText(pdfError, error.message || "PDF 导出失败，请稍后重试。");
     pdfError.hidden = false;
   } finally {
     exportingPdf = false;
-    renderReadingState();
+    updatePdfButton();
   }
 });
 
@@ -2035,11 +2286,15 @@ function downloadDocument(format) {
   else if (documentUrl) params.set("url", documentUrl);
   else return;
   if (format === "reading") params.set("format", "reading");
-  window.location.href = `/api/download?${params.toString()}`;
+  downloadText(params);
 }
 
 downloadButton.addEventListener("click", () => downloadDocument("raw"));
 readingDownloadButton.addEventListener("click", () => downloadDocument("reading"));
+mapButton.addEventListener("click", () => {
+  syncDocumentUrl();
+  if (!mapButton.disabled) mindMap.save(reading);
+});
 
 // History entries reuse the current reader, translation, and Q&A workspace.
 document.addEventListener("history:open", async event => {
@@ -2047,14 +2302,17 @@ document.addEventListener("history:open", async event => {
   if (!record || !/^[a-f0-9]{16}$/i.test(record.jobId || "")) return;
   selectedQueueTask = queueTasks.find(task => task.jobId === record.jobId)?.id || "";
   urlInput.value = record.sourceUrl || "";
+  if (activeJobId && activeJobId !== record.jobId && documentUrl === urlInput.value.trim()) resetDocument();
   syncDocumentUrl();
   activeJobId = record.jobId;
   const target = documentTarget();
   try {
     await loadJobStatus();
     if (!isCurrentTarget(target)) return;
+    if (record.fromLibrary && !reading && !readingPartial && transcriptOutput.value) selectTranscriptView("raw");
     const heading = document.querySelector("[data-current-task]");
     heading.textContent = record.title; heading.hidden = false;
+    syncSidebar();
     document.querySelector(".transcript-panel").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (error) { if (isCurrentTarget(target)) setUiText(queueFeedback, error.message); }
 });

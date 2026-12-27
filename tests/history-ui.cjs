@@ -29,6 +29,14 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/history') {
     if (fail) return json(res, 503, { error: '暂时无法读取记录' });
     const kind = url.searchParams.get('kind') || 'videos';
+    if (kind === 'library') {
+      const tag = url.searchParams.get("tag"), query = url.searchParams.get("q");
+      const records = videos.filter(item => (!tag || item.id === "old") && (!query || item.title.includes(query)))
+        .map(item => ({...item, topics:["design"], tags:item.id === "old" ? ["CS147"] : ["Design"]}));
+      return json(res,200,{kind,topics:[{id:"design",zh:"产品与设计",en:"Product & design",count:videos.length}],
+        tags:[{key:"cs147",label:"CS147",count:1},{key:"design",label:"Design",count:25}],
+        selectedCount:records.length, page:1, pageSize:20, hasMore:records.length>20, records:records.slice(0,20)});
+    }
     const payload = { kind, ...historyView(kind === 'files' ? files : videos, url.searchParams) };
     if (hold && kind === 'videos') { pending.push(() => json(res, 200, payload)); return; }
     return json(res, 200, payload);
@@ -66,6 +74,18 @@ setTimeout(() => { console.error('History UI exceeded 45 seconds'); app.exit(1);
   assert.equal(await js(`document.querySelector('[data-history-day="${today}"]').dataset.level`), '4');
   assert.equal(await js(`document.querySelectorAll('[data-history-record]').length`), 20);
   assert.equal(await js(`document.querySelectorAll('[data-history-records] img').length`), 0);
+  await js(`document.querySelector('[data-history-kind="library"]').click()`);
+  await wait(`document.querySelector('[data-history-feedback]').textContent==='26 条记录'`);
+  await js(`document.querySelector('[data-history-topics] button:last-child').click()`);
+  await wait(`document.querySelector('[data-history-library-title]').textContent==='产品与设计'`);
+  await js(`document.querySelector('[data-history-tag]').value='cs147';document.querySelector('[data-history-tag]').dispatchEvent(new Event("change"))`);
+  await wait(`document.querySelector('[data-history-record="old"] .record-tags')?.textContent==='#CS147'`);
+  await js(`document.querySelector('[data-history-search]').value='没有此视频';document.querySelector('[data-history-search]').dispatchEvent(new Event('input'))`);
+  await wait(`document.querySelector('[data-history-feedback]').textContent.includes('没有匹配')`);
+  await js(`document.querySelector('[data-history-clear]').click()`);
+  await wait(`document.querySelector('[data-history-feedback]').textContent==='26 条记录'`);
+  await js(`document.querySelector('[data-history-kind="videos"]').click()`);
+  await wait(`document.querySelector('[data-history-feedback]').textContent==='25 条记录'`);
   assert.equal(await js(`document.querySelector('[data-history-records]').textContent.includes(${JSON.stringify(hostile)})`), true);
   await js(`document.querySelector('[data-history-page-next]').click()`);
   await wait(`document.querySelector('[data-history-page]').textContent==='2 / 2'`);

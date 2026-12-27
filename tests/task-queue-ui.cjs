@@ -59,6 +59,7 @@ const server = http.createServer((req, res) => {
     totalChunks: 5, completedChunks: jobStatus === 'complete' ? 5 : 2,
     transcript: '已经保存的音频转写文字。', readingStatus: 'missing' });
   const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'],
+    '/mind-map.js': ['mind-map.js', 'text/javascript'],
     '/answer-markdown.js': ['answer-markdown.js', 'text/javascript'],
     '/styles.css': ['styles.css', 'text/css'] };
   if (files[pathname]) {

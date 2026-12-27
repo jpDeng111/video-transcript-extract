@@ -1,6 +1,49 @@
 "use strict";
 (async () => {
   const nativeFetch = window.fetch.bind(window);
+  const $ = selector => document.querySelector(selector);
+  const states = { paid: "已到账", awaiting: "等待确认", refunded: "已退款", reversed: "款项已撤销",
+    failed: "支付失败", expired: "已失效", review: "退款待核对，剩余积分已冻结" };
+  const capture = id => "/api/billing/orders/" + encodeURIComponent(id) + "/capture";
+  const result = $("[data-payment-result]");
+  if (result) {
+    const params = new URLSearchParams(location.search);
+    const id = params.get("order");
+    history.replaceState(null, "", location.pathname);
+    if (params.has("cancel")) { result.textContent = "已退出本次结账。"; return; }
+    if (!id) { result.textContent = "请回到原账号查看订单。"; return; }
+    try {
+      const response = await nativeFetch(capture(id), { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      result.textContent = response.ok ? states[(await response.json()).state] || "等待确认" :
+        "请在发起购买的账号中查询到账状态。";
+    } catch { result.textContent = "暂未取得结果，请回到原账号查询。"; }
+    return;
+  }
+
+  if (window.desktopBridge?.openCloud) {
+    const open = $("[data-cloud-open]");
+    const dialog = $("[data-cloud-dialog]");
+    const form = $("[data-cloud-form]");
+    try {
+      form.elements.address.value = await window.desktopBridge.openCloud();
+      open.hidden = false;
+    } catch { /* Unavailable in builds without cloud support. */ }
+    open.onclick = () => dialog.showModal();
+    $("[data-cloud-close]").onclick = () => dialog.close();
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const button = form.querySelector("[type=submit]");
+      const status = form.querySelector("[role=status]");
+      button.disabled = true;
+      status.textContent = "正在连接…";
+      try {
+        await window.desktopBridge.openCloud(form.elements.address.value.trim());
+        status.textContent = "";
+        dialog.close();
+      } catch { status.textContent = "连接失败，请检查站点地址，使用 HTTPS 或本机服务地址。"; }
+      finally { button.disabled = false; }
+    };
+  }
   let session;
   try {
     const response = await nativeFetch("/api/auth/session");
@@ -31,6 +74,89 @@
     if (!response.ok) throw new Error(data.error || "操作失败。");
     return data;
   };
+  const wallet = $("[data-wallet]");
+  const openWallet = $("[data-wallet-open]");
+  const buy = $("[data-wallet-buy]");
+  const feedback = $("[data-wallet-status]");
+  const format = seconds => Number((seconds / 60).toFixed(2)) + " 积分";
+  const key = "checkout:" + user.id;
+  function renderWallet() {
+    const info = session.billing;
+    if (!info) return;
+    const { pack, mode, available, held, orders } = info;
+    const active = mode !== "off";
+    openWallet.hidden = false;
+    openWallet.textContent = active ? (mode === "sandbox" ? "测试 · " : "") + format(available) + " · 充值" : "转写积分";
+    $("[data-wallet-mode]").textContent = { sandbox: "PayPal 沙盒 · 测试积分", live: "PayPal · 一次性购买", off: "套餐预览 · 收款未开放" }[mode];
+    $("[data-wallet-balance]").textContent = active ?
+      "可用 " + format(available) + "（" + Math.floor(available/60) + " 分 " + available%60 + " 秒） · 已预留 " + format(held) :
+      "当前按站点每日限额使用，不扣积分。";
+    $("[data-wallet-offer]").textContent = pack.seconds / 60 + " 分钟 · " + pack.currency + " " + pack.price;
+    buy.hidden = !active;
+    buy.textContent = mode === "sandbox" ? "用 PayPal 沙盒测试购买" : "用 PayPal 购买";
+    const list = $("[data-wallet-orders]");
+    list.replaceChildren();
+    for (const order of orders || []) {
+      const row = document.createElement("li");
+      const label = document.createElement("span");
+      label.textContent = new Date(order.createdAt).toLocaleString() + " · " + order.currency + " " + order.price + " · " + states[order.state];
+      row.append(label);
+      if (order.state === "awaiting") {
+        const button = (text, action) => {
+          const el = document.createElement("button");
+          el.className = "secondary-button";
+          el.textContent = text;
+          el.onclick = action;
+          row.append(el);
+        };
+        button("查询到账", async () => {
+          feedback.textContent = "正在核对…";
+          try {
+            const data = await post(capture(order.id), {});
+            feedback.textContent = states[data.state];
+            await refresh();
+          } catch (error) { feedback.textContent = error.message; }
+        });
+        if (order.link) button("继续付款", () => location.assign(order.link));
+      }
+      list.append(row);
+    }
+  }
+  async function refresh() {
+    if (document.hidden) return;
+    try {
+      const response = await fetch("/api/auth/session");
+      const updated = await response.json();
+      if (!updated.user) return location.replace("/login");
+      if (updated.user.id !== user.id) return location.reload();
+      session = updated;
+      usageText();
+      renderWallet();
+    } catch { if (wallet.open) feedback.textContent = "余额刷新失败，请稍后重试。"; }
+  }
+  openWallet.onclick = () => { feedback.textContent = ""; wallet.showModal(); refresh(); };
+  $("[data-wallet-close]").onclick = () => wallet.close();
+  $("[data-wallet-refresh]").onclick = refresh;
+  buy.onclick = async () => {
+    buy.disabled = true;
+    feedback.textContent = "正在创建订单…";
+    try {
+      const requestId = sessionStorage.getItem(key) || crypto.randomUUID();
+      sessionStorage.setItem(key, requestId);
+      const order = await post("/api/billing/orders", { pack: session.billing.pack.code, requestId });
+      sessionStorage.removeItem(key);
+      await refresh();
+      if (order.state === "awaiting" && order.link) {
+        feedback.textContent = "请在 PayPal 完成付款，再回来查询到账。";
+        location.assign(order.link);
+      } else feedback.textContent = states[order.state] || "请查看订单状态。";
+    } catch (error) { feedback.textContent = error.message; }
+    finally { buy.disabled = false; }
+  };
+  renderWallet();
+  window.addEventListener("focus", refresh);
+  document.addEventListener("visibilitychange", refresh);
+  setInterval(refresh, 30000);
   const notice = document.querySelector("[data-account-notice]");
   document.querySelector("[data-logout]").addEventListener("click", async () => {
     try { await post("/api/auth/logout", {}); location.replace("/login"); } catch (error) { notice.textContent = error.message; }
@@ -87,8 +213,4 @@
     document.querySelector("[data-admin-refresh]").addEventListener("click", () => loadAdmin().catch(error => { notice.textContent = error.message; }));
     await loadAdmin().catch(error => { notice.textContent = error.message; });
   }
-  setInterval(async () => {
-    if (document.hidden) return;
-    try { const response = await fetch("/api/auth/session"); const updated = await response.json(); if (!updated.user) return location.replace("/login"); session = updated; usageText(); } catch {}
-  }, 30000);
 })();

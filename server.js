@@ -8,6 +8,7 @@ const { Readable, Writable } = require("node:stream");
 const { finished } = require("node:stream/promises");
 const { TaskQueue } = require("./lib/task-queue");
 const { videoRecords, fileRecords, appendDownload, historyView } = require("./lib/download-history");
+const { libraryView } = require("./lib/content-library");
 const { requestChat } = require("./lib/chat-client");
 const { renderTranscriptPdf } = require("./lib/transcript-pdf");
 const { spawn } = require("child_process");
@@ -78,6 +79,9 @@ const limits = {
 const accounts = SERVER_MODE ? new (require("./lib/accounts").Accounts)(path.join(DATA_DIR, "server"), {
   secureCookies: Boolean(PUBLIC_URL), maxUsers: boundedDownloadSetting(process.env.MAX_USERS, 100, 1, 10000)
 }) : null;
+const { PayPal, paypalConfig, PACK } = require("./lib/paypal");
+const paymentConfig = SERVER_MODE && paypalConfig(process.env, PUBLIC_URL);
+const billing = paymentConfig ? new (require("./lib/billing").Billing)(accounts.db, new PayPal(paymentConfig)) : null;
 const enqueueing = new Set();
 let reservedAiRequests = 0;
 function currentUserId() { return SERVER_MODE ? workspace.getStore()?.id || "" : ""; }
@@ -171,6 +175,15 @@ async function handleRequest(req, res) {
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
       if (url.pathname === "/healthz" && req.method === "GET") return sendJson(res, 200, { status: "ok" });
+      if (billing && req.method === "POST" && url.pathname === "/api/webhooks/paypal") {
+        accounts.rate(`webhook:${clientAddress(req)}`, 180, 60000);
+        const event = await readJson(req);
+        await billing.webhook(req.headers, req.rawBody, event);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (billing && req.method === "GET" && url.pathname === "/paypal/return") {
+        return serveFile(res, path.join(STATIC_DIR, "paypal-return.html"), "text/html; charset=utf-8");
+      }
       const expectedOrigin = PUBLIC_URL?.origin || `http://${req.headers.host}`;
       if (url.pathname.startsWith("/api/") && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
         if (req.headers["sec-fetch-site"] === "cross-site" || (req.headers.origin && req.headers.origin !== expectedOrigin)) {
@@ -193,6 +206,14 @@ async function handleRequest(req, res) {
         if (!user) return sendJson(res, 401, { error: "请先登录。" });
         workspace.enterWith(user);
         accounts.rate(`api:${user.id}`, 240, 60000);
+        if (billing && url.pathname.startsWith("/api/billing/") && req.method === "POST") {
+          accounts.rate(`billing:${user.id}`, 20, 60000);
+          if (url.pathname === "/api/billing/orders") {
+            return sendJson(res, 200, await billing.create(user.id, req.parsedBody));
+          }
+          const match = /^\/api\/billing\/orders\/([\w-]+)\/capture$/.exec(url.pathname);
+          if (match) return sendJson(res, 200, await billing.confirm(user.id, match[1]));
+        }
         if (url.pathname.startsWith("/api/admin/")) return await handleAdmin(req, res, url, user);
         if (url.pathname.startsWith("/api/quittr/")) return sendJson(res, 404, { error: "Not Found" });
         if (["/api/transcribe", "/api/transcribe-batch"].includes(url.pathname)) return sendJson(res, 409, { error: "请使用任务队列提交视频。", endpoint: "/api/queue" });
@@ -208,7 +229,7 @@ async function handleRequest(req, res) {
       }
     }
     if (!SERVER_MODE && url.pathname === "/api/auth/session" && req.method === "GET") return sendJson(res, 200, { serverMode: false });
-    if (req.method === "GET" && ["/account.js", "/login.js", "/history-calendar.js", "/history.js"].includes(url.pathname)) {
+    if (req.method === "GET" && ["/account.js", "/login.js", "/history-calendar.js", "/history.js", "/mind-map.js"].includes(url.pathname)) {
       return serveFile(res, path.join(STATIC_DIR, url.pathname.slice(1)), "application/javascript; charset=utf-8");
     }
 
@@ -245,6 +266,10 @@ async function handleRequest(req, res) {
 
     if (url.pathname === "/api/history" && req.method === "GET") {
       const kind = url.searchParams.get("kind") || "videos";
+      if (kind === "library") {
+        const root = scopedJobsRoot();
+        return sendJson(res, 200, { kind, ...libraryView(root, videoRecords(root, ownTasks()), url.searchParams) });
+      }
       if (!["videos", "files"].includes(kind)) return sendJson(res, 400, { error: "无效的记录类型。" });
       const records = kind === "videos" ? videoRecords(scopedJobsRoot(), ownTasks()) : fileRecords(downloadHistoryPath());
       return sendJson(res, 200, { kind, ...historyView(records, url.searchParams) });
@@ -348,6 +373,7 @@ async function handleAuth(req, res, url, user) {
   if (req.method === "GET" && endpoint === "/api/auth/session") {
     return sendJson(res, 200, { serverMode: SERVER_MODE, user: accounts.publicUser(user),
       setupRequired: accounts.setupRequired(), registrationOpen: accounts.registrationOpen(),
+      billing: user ? billing?.summary(user.id) || { mode: "off", pack: PACK } : null,
       limits, usage: user ? accounts.usage(user.id) : null });
   }
   if (req.method !== "POST") return sendJson(res, 404, { error: "Not Found" });
@@ -431,6 +457,11 @@ function startServer(port = PORT, host = process.env.HOST || "127.0.0.1") {
     const onListening = () => {
       server.off("error", onError);
       activeServer = server;
+      billing?.recover((id, jobId) => workspace.run({ id }, () => {
+        const job = getJobById(jobId);
+        const count = job && readJsonFile(job.chunksManifestPath).totalChunks;
+        return count > 0 && countCompletedChunks(job, count) === count && Boolean(readTextFile(job.transcriptPath).trim());
+      }));
       taskQueue.start();
       const info = buildServerInfo(server, host);
       console.log(`Server running at ${info.url}`);
@@ -735,6 +766,7 @@ function formatCompactDays(days) {
 async function handleTranscribe(req, res) {
   let job = null;
   let acquiredRun = false;
+  let reserved = false;
 
   try {
     const body = await readJson(req);
@@ -840,6 +872,10 @@ async function handleTranscribe(req, res) {
     });
 
     const chunks = await splitAudio(info.audioPath, job, sendEvent);
+    if (billing && countCompletedChunks(job, chunks.length) < chunks.length) {
+      const { durationSeconds } = readJsonFile(job.chunksManifestPath);
+      reserved = billing.reserve(currentUserId(), job.id, durationSeconds);
+    }
     sendEvent({
       type: "status",
       step: "chunks_ready",
@@ -993,6 +1029,10 @@ async function handleTranscribe(req, res) {
     }
 
     const finalText = readTextFile(job.transcriptPath).trim();
+    if (reserved) {
+      billing.finish(currentUserId(), job.id, Boolean(finalText));
+      reserved = false;
+    }
     updateCheckpoint(job, {
       id: job.id,
       sourceUrl: videoUrl,
@@ -1052,6 +1092,7 @@ async function handleTranscribe(req, res) {
     }
     res.end();
   } finally {
+    if (reserved) billing.finish(currentUserId(), job.id, false);
     endJobRun(job);
     if (acquiredRun && job) {
       activeJobRuns.delete(job.id);
@@ -1081,6 +1122,10 @@ async function handleEnqueue(req, res) {
     const existing = ownTasks().find(task => task.url === videoUrl &&
       ["queued", "resolving", "running"].includes(task.state));
     if (existing) return sendJson(res, 200, { tasks: [existing], duplicates: 1 });
+    if (billing && !billing.lots(userId).some(lot => lot.available > 0) &&
+        !readTextFile(createJob(videoUrl).transcriptPath).trim()) {
+      return sendJson(res, 402, { error: "没有可用转写积分，请先在账号中购买分钟包。" });
+    }
     if (SERVER_MODE) assertQueueCapacity(1);
     const entries = await fetchPlaylistEntries(videoUrl);
     const candidates = entries || [{ url: videoUrl }];
@@ -1502,6 +1547,7 @@ async function handleAsk(req, res) {
     const answer = await askAboutTranscript({
       apiKey,
       question,
+      history: body.history,
       transcript,
       title: metadata.title || "未命名视频",
       sourceUrl: metadata.sourceUrl || sourceUrl || "",
@@ -1981,6 +2027,7 @@ async function handleDownload(url, res) {
   });
   res.writeHead(200, {
     "Content-Type": pdfFormat ? "application/pdf" : readingFormat || translationFormat ? "text/markdown; charset=utf-8" : "text/plain; charset=utf-8",
+    "X-Video-Title": encodeURIComponent(String(metadata.title || "未命名视频").slice(0, 300).toWellFormed()),
     "Content-Disposition": `attachment; filename="${encodeURIComponent(fileName)}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
     ...(!SERVER_MODE ? { "Access-Control-Allow-Origin": "*" } : {})
   });
@@ -3061,7 +3108,11 @@ function isRetryableTranscribeError(error) {
   return /timeout|timed out|socket|network|ECONN|ETIMEDOUT|EPIPE|EAI_AGAIN|429|rate|Too Many|500|502|503|504|Bad Gateway|Service Unavailable|terminated|premature close|fetch failed|other side closed/i.test(message);
 }
 
-async function askAboutTranscript({ apiKey, question, transcript, title, sourceUrl, signal, onDelta }) {
+async function askAboutTranscript({ apiKey, question, history, transcript, title, sourceUrl, signal, onDelta }) {
+  // Treat prior turns as untrusted context. Never accept client-supplied model roles.
+  const prior = Array.isArray(history) ? history.slice(-3).filter(turn =>
+    typeof turn?.question === "string" && typeof turn?.answer === "string"
+  ).map(turn => ({ question: turn.question.slice(0, 400), answer: turn.answer.slice(0, 1200) })) : [];
   const trimmedTranscript = limitTextByChars(transcript, 90000);
   const body = {
     model: CHAT_MODEL_NAME,
@@ -3083,6 +3134,7 @@ async function askAboutTranscript({ apiKey, question, transcript, title, sourceU
           "视频文稿：",
           trimmedTranscript,
           "",
+          prior.length ? "最近的对话仅供理解追问，回答依据仍为原始文稿。\n" + JSON.stringify(prior) : "",
           `问题：${question}`
         ].filter(Boolean).join("\n")
       }
@@ -3919,13 +3971,15 @@ function readJson(req) {
   return new Promise((resolve, reject) => {
     let raw = "";
     let bytes = 0;
+    req.setEncoding("utf8");
     req.on("data", (chunk) => {
-      bytes += chunk.length;
+      bytes += Buffer.byteLength(chunk);
       if (bytes > 64 * 1024) { reject(Object.assign(new Error("请求内容不能超过 64KB。"), { statusCode: 413 })); return; }
       raw += chunk.toString();
     });
     req.on("end", () => {
       try {
+        req.rawBody = raw;
         resolve(raw ? JSON.parse(raw) : {});
       } catch (error) {
         reject(Object.assign(new Error("Invalid JSON request body."), { statusCode: 400 }));

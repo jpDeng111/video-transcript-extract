@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("desktopBridge", {
+  openCloud: (address) => ipcRenderer.invoke("app:cloud", address),
+  saveExport: (title, filename, data) => ipcRenderer.invoke("app:save-export", { title, filename, data }),
   notify: (payload) => {
     const safe = {
       title: String(payload?.title || "").slice(0, 120),

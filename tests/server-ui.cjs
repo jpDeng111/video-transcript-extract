@@ -21,7 +21,7 @@ async function until(check) {
 (async () => {
   await app.whenReady();
   child = spawn(process.env.TEST_NODE || '/usr/local/bin/node', [path.join(root, 'scripts/server-host.js')], {
-    cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: '', APP_MODE: 'server', APP_DATA_DIR: path.join(temp, 'data'), PORT: '0', HOST: '127.0.0.1', PUBLIC_URL: '' }, stdio: ['ignore', 'pipe', 'pipe']
+    cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: '', APP_MODE: 'server', APP_DATA_DIR: path.join(temp, 'data'), PORT: '0', HOST: '127.0.0.1', PUBLIC_URL: '', PAYPAL_MODE: 'off' }, stdio: ['ignore', 'pipe', 'pipe']
   });
   const base = await new Promise((resolve, reject) => {
     let output = '';
@@ -64,8 +64,42 @@ async function until(check) {
   await js(`document.querySelector('[name=email]').value='user@example.com'; document.querySelector('[name=password]').value='User changed password'; document.querySelector('[data-auth-form]').requestSubmit()`);
   await at('/'); await waitText('[data-account-name]', '<img');
   assert.equal(await js('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  await js(`document.querySelector('[data-wallet-open]').click()`);
+  await waitText('[data-wallet-mode]', '收款未开放');
+  assert.equal(await js(`document.querySelector('[data-wallet-buy]').hidden`), true);
+  assert.equal(await js(`document.querySelector('[data-wallet]').scrollWidth <= document.querySelector('[data-wallet]').clientWidth`), true);
+  const { registerCloud, cloudOrigin } = require('../electron/cloud');
+  for (const bad of ['file:///tmp/cloud', 'http://example.org', 'https://user:pw@example.org', 'https://example.org/secret']) {
+    assert.throws(() => cloudOrigin(bad));
+  }
+  process.env.APP_MODE = 'local';
+  process.env.APP_DATA_DIR = path.join(temp,'local');
+  const local = require('../server');
+  const { url: personal } = await local.startServer(0,'127.0.0.1');
+  const localWin = new BrowserWindow({ show:false, webPreferences: {
+    preload:path.join(root,'electron/preload.js'), sandbox:true, contextIsolation:true, nodeIntegration:false } });
+  registerCloud(localWin.webContents,personal);
+  await localWin.loadURL(personal);
+  const localJs = source => localWin.webContents.executeJavaScript(source);
+  await until(() => localJs(`!document.querySelector('[data-cloud-open]').hidden`));
+  await localJs(`document.querySelector('[data-cloud-open]').click();
+    document.querySelector('[data-cloud-form] input').value=${JSON.stringify(base)};
+    document.querySelector('[data-cloud-form]').requestSubmit()`);
+  await until(() => BrowserWindow.getAllWindows().some(x=>x.origin===base && x.isVisible()));
+  const cloud = BrowserWindow.getAllWindows().find(x=>x.origin===base);
+  const cloudJs = source => cloud.webContents.executeJavaScript(source);
+  await until(() => cloudJs(`document.querySelector('[data-auth-submit]')?.textContent.includes('登录')`));
+  assert.equal(await cloudJs('typeof window.desktopBridge'), 'undefined');
+  await cloudJs(`document.querySelector('[name=email]').value='user@example.com'; document.querySelector('[name=password]').value='User changed password'; document.querySelector('[data-auth-form]').requestSubmit()`);
+  await until(() => cloudJs(`document.querySelector('[data-account-name]')?.textContent.includes('<img')`));
+  await cloudJs(`document.querySelector('[data-wallet-open]').click()`);
+  assert.equal(await cloudJs(`document.querySelector('[data-wallet-offer]').textContent`), await js(`document.querySelector('[data-wallet-offer]').textContent`));
+  await cloudJs('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  await cloud.webContents.capturePage().then(image => fs.writeFileSync(path.join(root, 'tmp/cloud-wallet.png'),image.toPNG()));
+  assert.equal(await localJs('window.desktopBridge.openCloud()'),base);
+  cloud.destroy(); localWin.destroy(); await local.stopServer();
   assert.deepEqual(errors, []);
-  console.log('PASS: owner setup, registration, XSS-safe names, private dashboard, password change, logout, mobile layout');
+  console.log('PASS: desktop cloud connection, wallet preview, owner setup, registration, XSS-safe names, private dashboard, password change, logout, mobile layout');
   win.destroy(); child.kill('SIGTERM');
   await new Promise(resolve => child.once('exit', resolve)); app.exit(0);
 })().catch(error => { console.error(error); win?.destroy(); child?.kill('SIGTERM'); app.exit(1); });
